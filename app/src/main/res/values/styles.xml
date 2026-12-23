@@ -1,0 +1,9 @@
+<resources>
+    <style name="Paper" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#FAF8F1</item>
+        <item name="android:colorAccent">#A3482F</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+</resources>

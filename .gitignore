@@ -1,0 +1,9 @@
+.gradle/
+.idea/
+local.properties
+build/
+target/
+*.jks
+*.p12
+*.apk
+.env

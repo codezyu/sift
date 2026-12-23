@@ -1,0 +1,284 @@
+package app.sift.reader
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.graphics.Color
+import android.graphics.Typeface
+import android.os.Bundle
+import android.text.SpannableString
+import android.text.style.BackgroundColorSpan
+import android.view.*
+import android.widget.*
+import app.sift.bridge.dispatch
+import kotlinx.coroutines.*
+import org.json.JSONObject
+
+class ReaderActivity : Activity() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val ink = Color.rgb(48, 44, 38)
+    private val clay = Color.rgb(160, 66, 43)
+    private val muted = Color.rgb(109, 102, 91)
+    private val positions by lazy { getSharedPreferences("positions", MODE_PRIVATE) }
+    private var state = JSONObject()
+    private val pages get() = state.getJSONArray("pages")
+    private val id get() = state.getInt("current")
+    private val page get() = pages.getJSONObject(id)
+    private val version get() = page.getJSONArray("versions").getJSONObject(page.getInt("head"))
+    private var original = false
+    private var scroll: ScrollView? = null
+    private var busy = false
+    private var positionKey = ""
+
+    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+    private fun stack(horizontal: Boolean = false) = LinearLayout(this).apply {
+        orientation = if (horizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        if (horizontal) gravity = Gravity.CENTER_VERTICAL
+    }
+    private fun label(value: CharSequence, size: Int, color: Int = ink) = TextView(this).apply {
+        text = value
+        textSize = size.toFloat()
+        setTextColor(color)
+        includeFontPadding = false
+    }
+    private fun action(name: String, click: () -> Unit) = label(name, 15, clay).apply {
+        gravity = Gravity.CENTER
+        minHeight = dp(48)
+        minWidth = dp(48)
+        setPadding(dp(9),0,dp(9),0)
+        setOnClickListener { click() }
+    }
+    private fun rule() = View(this).apply { setBackgroundColor(Color.rgb(225,219,207)) }
+    private fun savePosition() {
+        scroll?.let { positions.edit().putInt(positionKey,it.scrollY).apply() }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        original = savedInstanceState?.getBoolean("original") ?: false
+        request("read")
+    }
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("original",original)
+        super.onSaveInstanceState(outState)
+    }
+    override fun onPause() { savePosition(); super.onPause() }
+    override fun onDestroy() { scope.cancel(); super.onDestroy() }
+
+    private fun request(op: String, args: JSONObject = JSONObject()) {
+        if (busy) return
+        busy = true
+        savePosition()
+        val data = args.put("op",op).put("epoch",state.optLong("epoch")).toString()
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    JSONObject(dispatch(filesDir.resolve("reading-demo.db").path,data))
+                }
+                if (result.has("error")) {
+                    message(result.getString("error"))
+                } else {
+                    state = result
+                    if (op != "read") original = false
+                    render(op == "adopt")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message("暂时无法打开书页，请重试")
+            } finally { busy = false }
+        }
+    }
+
+    private fun message(text: String) = Toast.makeText(this,text,Toast.LENGTH_LONG).show()
+
+    @Deprecated("Legacy activity navigation")
+    override fun onBackPressed() {
+        if (busy) return
+        when {
+            original -> { savePosition(); original = false; render() }
+            page.has("parent") -> open(page.getInt("parent"))
+            else -> finish()
+        }
+    }
+
+    private fun open(index: Int) { request("open",JSONObject().put("id",index)) }
+
+    private fun render(highlight: Boolean = false) {
+        val root = stack()
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            v.setPadding(insets.systemWindowInsetLeft,insets.systemWindowInsetTop,
+                insets.systemWindowInsetRight,insets.systemWindowInsetBottom)
+            insets
+        }
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+            View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        val child = page.has("parent")
+        val bar = stack(true)
+        bar.setPadding(dp(10),dp(4),dp(10),dp(4))
+        bar.addView(action(if (child) "‹ 上页" else "书库") {
+            if (child) open(page.getInt("parent")) else library()
+        })
+        bar.addView(label("Sift",22).apply {
+            gravity = Gravity.CENTER
+            typeface = Typeface.create("serif",Typeface.ITALIC)
+        }, LinearLayout.LayoutParams(0,-2,1f))
+        bar.addView(action("探索树") { library() })
+        bar.addView(action("更多") { menu() })
+        root.addView(bar)
+        root.addView(rule(),-1,1)
+
+        val content = stack()
+        content.setPadding(dp(25),dp(31),dp(25),dp(42))
+        var depth = 0
+        var ancestor = page
+        while (ancestor.has("parent")) {
+            ancestor = pages.getJSONObject(ancestor.getInt("parent"))
+            depth++
+        }
+        content.addView(label(if (original) "原始版本   /   只读" else
+            if (child) "离线研究样例   /   第 $depth 层" else
+            if (id == 0) "深搜   /   离线示例" else "我的书页",13,clay))
+        content.addView(label(page.getString("title"),29).apply {
+            typeface = Typeface.create("serif",Typeface.BOLD)
+            setPadding(0,dp(12),0,dp(18))
+        })
+        if (child) {
+            content.addView(label("摘自上页   ·   "+page.getString("quote"),14,muted).apply {
+                maxLines = 3
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(0,0,0,dp(20))
+            })
+        }
+        val text = SpannableString(if (original) page.getString("original") else version.getString("text"))
+        val source = version.optJSONObject("source")
+        if (highlight && source != null) {
+            val start = source.getInt("start")
+            text.setSpan(BackgroundColorSpan(Color.rgb(248,224,194)),start,
+                start+source.getInt("length"),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        val article = label(text,19).apply {
+            typeface = Typeface.SERIF
+            setLineSpacing(0f,1.64f)
+            setTextIsSelectable(true)
+            highlightColor = Color.rgb(240,211,180)
+            if (!original) customSelectionActionModeCallback = selectionMenu(this,child)
+        }
+        content.addView(article)
+        if (source != null && !original) {
+            content.addView(action("查看采纳来源  ↗") { open(source.getInt("page")) })
+        }
+        content.addView(label(if (original) "原始版本保留在设备上" else
+            "长按文字可深搜或补充问题。离线样例可试选「腺苷」和「受体」。",14,muted).apply {
+            setPadding(0,dp(24),0,0)
+        })
+        val reader = ScrollView(this)
+        reader.addView(content)
+        root.addView(reader,LinearLayout.LayoutParams(-1,0,1f))
+        scroll = reader
+        positionKey = "$id:$original"
+        val saved = positions.getInt(positionKey,0)
+        root.addView(rule(),-1,1)
+        val foot = stack(true).apply { gravity = Gravity.CENTER }
+        if (original) {
+            foot.addView(action("回到当前版本") { savePosition(); original = false; render() })
+        } else {
+            foot.addView(action("全文提问") { ask(JSONObject().put("whole",true)) })
+            if (child) foot.addView(action("整篇采纳") { request("adopt",JSONObject().put("whole",true)) })
+            if (!version.isNull("previous")) foot.addView(action("撤销") { request("undo") })
+            foot.addView(action("编辑") { edit(false) })
+        }
+        root.addView(foot)
+        setContentView(root)
+        reader.post {
+            val layout = article.layout
+            if (highlight && source != null && layout != null) {
+                val line = layout.getLineForOffset(source.getInt("start"))
+                reader.scrollTo(0,article.top + layout.getLineTop(line) - dp(90))
+                article.postDelayed({ article.text = text.toString() },6500)
+            } else reader.scrollTo(0,saved)
+        }
+    }
+
+    private fun selectionMenu(view: TextView, child: Boolean) = object : ActionMode.Callback {
+        override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+            menu.add(0,101,0,"深搜")
+            menu.add(0,102,1,"补充问题")
+            if (child) menu.add(0,103,2,"采纳选中")
+            return true
+        }
+        override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
+        override fun onDestroyActionMode(mode: ActionMode) {}
+        override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+            if (item.itemId !in 101..103) return false
+            val a = view.selectionStart
+            val b = view.selectionEnd
+            val range = JSONObject().put("start",minOf(a,b)).put("end",maxOf(a,b))
+            mode.finish()
+            when (item.itemId) {
+                101 -> request("research",range)
+                102 -> ask(range)
+                103 -> request("adopt",range)
+            }
+            return true
+        }
+    }
+
+    private fun ask(range: JSONObject) {
+        input("想进一步了解什么？","", "打开离线样例") {
+            request("research",range.put("question",it))
+        }
+    }
+    private fun edit(create: Boolean) {
+        input(if (create) "新书页" else "编辑正文",
+            if (create) "" else version.getString("text"),"保存") {
+            request(if (create) "new" else "edit",JSONObject().put("text",it))
+        }
+    }
+    private fun input(title: String, initial: String, confirm: String, done: (String)->Unit) {
+        val field = EditText(this).apply {
+            setText(initial)
+            hint = "写下你的想法…"
+            minLines = 3
+            maxLines = 12
+            gravity = Gravity.TOP
+            setPadding(dp(22),dp(12),dp(22),dp(12))
+        }
+        AlertDialog.Builder(this).setTitle(title).setView(field).setNegativeButton("取消",null)
+            .setPositiveButton(confirm) { _,_ -> done(field.text.toString()) }.show()
+    }
+    private fun menu() {
+        AlertDialog.Builder(this).setItems(arrayOf("新建书页","查看原始版本","版本历史","书库")) { _,i ->
+            when (i) {
+                0 -> edit(true)
+                1 -> { savePosition(); original = true; render() }
+                2 -> {
+                    val versions = page.getJSONArray("versions")
+                    val items = Array(versions.length()) { "第 ${it+1} 版" }
+                    AlertDialog.Builder(this).setTitle("版本历史").setItems(items) { _,v ->
+                        AlertDialog.Builder(this).setTitle(items[v]).setMessage(versions.getJSONObject(v).getString("text"))
+                            .setPositiveButton("关闭",null).show()
+                    }.show()
+                }
+                else -> library()
+            }
+        }.show()
+    }
+    private fun library() {
+        val children = (0 until pages.length()).groupBy { pages.getJSONObject(it).optInt("parent",-1) }
+        val pending = java.util.ArrayDeque<Pair<Int,Int>>()
+        val order = mutableListOf<Int>()
+        val labels = mutableListOf<String>()
+        children[-1]?.forEach { pending.push(it to 0) }
+        while (!pending.isEmpty()) {
+            val (i,level) = pending.pop()
+            order.add(i)
+            labels.add("  ".repeat(minOf(level,8)) + (if (level > 0) "└ " else "") +
+                pages.getJSONObject(i).getString("title") + (if (i == id) "  · 当前" else ""))
+            children[i]?.forEach { pending.push(it to level+1) }
+        }
+        AlertDialog.Builder(this).setTitle("书库与探索树").setItems(labels.toTypedArray()) { _,n ->
+            open(order[n])
+        }.setPositiveButton("新建书页") { _,_ -> edit(true) }.show()
+    }
+}

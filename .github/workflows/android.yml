@@ -1,0 +1,94 @@
+name: Sift Android
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - name: Prepare toolchains
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          rustup target add aarch64-linux-android x86_64-linux-android
+          cargo install cargo-ndk --locked --version 3.5.4
+      - name: Test core and generate Kotlin bindings
+        working-directory: core
+        run: |
+          cargo test --lib
+          cargo build --lib
+          cargo run --features bindings --bin bindgen -- generate --library target/debug/libsift_core.so --language kotlin --config uniffi.toml --out-dir ../app/build/generated/bindings --no-format
+          cargo ndk -t arm64-v8a -t x86_64 -p 29 -o ../app/build/generated/native build --release --lib
+      - name: Test and assemble
+        run: |
+          gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          for abi in arm64-v8a x86_64; do
+            unzip -Z1 "$apk" | grep -Fx "lib/$abi/libsift_core.so"
+          done
+          cp "$apk" Sift-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sift-debug
+          path: Sift-debug.apk
+      - name: Enable emulator acceleration
+        run: sudo chmod 666 /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          script: gradle --no-daemon :app:connectedDebugAndroidTest
+      - name: Build release candidate
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          grep -F "versionName = \"${GITHUB_REF_NAME#v}\"" app/build.gradle.kts
+          gradle --no-daemon :app:assembleRelease
+          cp app/build/outputs/apk/release/app-release-unsigned.apk unsigned.apk
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: unsigned
+          path: unsigned.apk
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: android
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned
+      - name: Sign and verify
+        env:
+          STORE: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          CERT: ${{ vars.RELEASE_CERT_SHA256 }}
+        run: |
+          set -eu
+          : "${STORE:?}" "${STORE_PASS:?}" "${ALIAS:?}" "${KEY_PASS:?}" "${CERT:?}"
+          trap 'rm -f "$RUNNER_TEMP/sift.p12"' EXIT
+          printf '%s' "$STORE" | base64 -d > "$RUNNER_TEMP/sift.p12"
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$signer" sign --ks "$RUNNER_TEMP/sift.p12" --ks-pass env:STORE_PASS --key-pass env:KEY_PASS --ks-key-alias "$ALIAS" --out Sift.apk unsigned.apk
+          "$signer" verify --print-certs Sift.apk | grep -Fxi "Signer #1 certificate SHA-256 digest: $CERT"
+          sha256sum Sift.apk > Sift.apk.sha256
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes Sift.apk Sift.apk.sha256
