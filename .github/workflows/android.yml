@@ -48,17 +48,11 @@ jobs:
         with:
           name: Sift-debug
           path: Sift-debug.apk
-      - name: Enable emulator acceleration
-        run: sudo chmod 666 /dev/kvm
-      - name: Boot Android and check the installed APK
-        timeout-minutes: 10
-        run: bash .github/android-smoke.sh
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
-          name: emulator-diagnostics
-          path: diagnostics/
-          if-no-files-found: ignore
+          name: bridge-tests
+          path: app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          if-no-files-found: error
       - name: Build release candidate
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
@@ -70,9 +64,31 @@ jobs:
         with:
           name: unsigned
           path: unsigned.apk
+  smoke:
+    needs: android
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: Sift-debug
+      - uses: actions/download-artifact@v4
+        with:
+          name: bridge-tests
+      - name: Enable emulator acceleration
+        run: sudo chmod 666 /dev/kvm
+      - name: Boot Android and check the installed APK
+        timeout-minutes: 10
+        run: bash .github/android-smoke.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emulator-diagnostics
+          path: diagnostics/
+          if-no-files-found: ignore
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: android
+    needs: [android, smoke]
     runs-on: ubuntu-latest
     permissions:
       contents: write

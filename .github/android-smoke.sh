@@ -32,7 +32,7 @@ done
 timeout 180 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 3; done'
 adb shell input keyevent 82
 timeout 45 adb install -r -t Sift-debug.apk
-timeout 45 adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+timeout 45 adb install -r -t app-debug-androidTest.apk
 timeout 60 adb shell am instrument -w app.sift.reader.test/androidx.test.runner.AndroidJUnitRunner | tee diagnostics/bridge.txt
 grep -F 'OK (1 test)' diagnostics/bridge.txt
 adb shell am start -W -n app.sift.reader/.ReaderActivity
