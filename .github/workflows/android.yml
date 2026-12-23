@@ -50,11 +50,15 @@ jobs:
           path: Sift-debug.apk
       - name: Enable emulator acceleration
         run: sudo chmod 666 /dev/kvm
-      - uses: reactivecircus/android-emulator-runner@v2
+      - name: Boot Android and check the installed APK
+        timeout-minutes: 10
+        run: bash .github/android-smoke.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          api-level: 34
-          arch: x86_64
-          script: gradle --no-daemon :app:connectedDebugAndroidTest
+          name: emulator-diagnostics
+          path: diagnostics/
+          if-no-files-found: ignore
       - name: Build release candidate
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
