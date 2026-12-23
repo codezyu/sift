@@ -13,15 +13,22 @@ if [[ ! -f "$ANDROID_AVD_HOME/sift.ini" ]]; then
     export ANDROID_AVD_HOME="$(dirname "$ini")"
 fi
 emulator -list-avds | grep -Fx sift
+config="$ANDROID_AVD_HOME/sift.avd/config.ini"
+sed -i '/^disk.dataPartition.size/d' "$config"
+echo 'disk.dataPartition.size=2048M' >> "$config"
 adb start-server
-emulator -avd sift -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader -cores 2 -memory 2048 > diagnostics/emulator.log 2>&1 &
+emulator -avd sift -partition-size 2048 -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader -cores 2 -memory 2048 > diagnostics/emulator.log 2>&1 &
 pid=$!
 function collect_logs() {
     timeout 10 adb logcat -d -t 800 > diagnostics/logcat.txt || true
     kill "$pid" || true
 }
 trap collect_logs EXIT
-timeout 90 adb wait-for-device
+for _ in {1..60}; do
+    kill -0 "$pid" || { tail -30 diagnostics/emulator.log; exit 1; }
+    if adb devices | grep -q '^emulator-'; then break; fi
+    sleep 2
+done
 timeout 180 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 3; done'
 adb shell input keyevent 82
 timeout 45 adb install -r -t Sift-debug.apk
