@@ -5,6 +5,10 @@ plugins {
 android {
     namespace = "app.sift.reader"
     compileSdk = 35
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
     defaultConfig {
         applicationId = "app.sift.reader"
         minSdk = 29
