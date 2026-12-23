@@ -4,9 +4,17 @@ export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDR
 mkdir -p diagnostics
 image='system-images;android-34;default;x86_64'
 timeout 200 sdkmanager 'emulator' 'platform-tools' "$image"
+export ANDROID_AVD_HOME="$HOME/.android/avd"
+mkdir -p "$ANDROID_AVD_HOME"
 echo no | avdmanager create avd --force -n sift -k "$image" -d pixel_6
+if [[ ! -f "$ANDROID_AVD_HOME/sift.ini" ]]; then
+    ini=$(find "$HOME" "$RUNNER_TEMP" -name sift.ini -print -quit)
+    test -n "$ini"
+    export ANDROID_AVD_HOME="$(dirname "$ini")"
+fi
+emulator -list-avds | grep -Fx sift
 adb start-server
-emulator -avd sift -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader_indirect -cores 2 -memory 2048 > diagnostics/emulator.log 2>&1 &
+emulator -avd sift -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader -cores 2 -memory 2048 > diagnostics/emulator.log 2>&1 &
 pid=$!
 function collect_logs() {
     timeout 10 adb logcat -d -t 800 > diagnostics/logcat.txt || true
