@@ -34,7 +34,7 @@ adb shell input keyevent 82
 timeout 45 adb install -r -t Sift-debug.apk
 timeout 45 adb install -r -t app-debug-androidTest.apk
 timeout 60 adb shell am instrument -w app.sift.reader.test/androidx.test.runner.AndroidJUnitRunner | tee diagnostics/bridge.txt
-grep -F 'OK (1 test)' diagnostics/bridge.txt
+grep -E '^OK \([1-9][0-9]* tests?\)' diagnostics/bridge.txt
 adb shell am start -W -n app.sift.reader/.ReaderActivity
 sleep 4
 adb exec-out screencap -p > diagnostics/reader.png

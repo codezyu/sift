@@ -28,6 +28,10 @@ class ReaderActivity : Activity() {
     private var scroll: ScrollView? = null
     private var busy = false
     private var positionKey = ""
+    private val keys by lazy { ApiKeys(this) }
+    private val client by lazy {
+        ResearchClient(filesDir.resolve("reading-demo.db").path, ModelTransport(keys)::post)
+    }
 
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
     private fun stack(horizontal: Boolean = false) = LinearLayout(this).apply {
@@ -68,11 +72,23 @@ class ReaderActivity : Activity() {
         if (busy) return
         busy = true
         savePosition()
-        val data = args.put("op",op).put("epoch",state.optLong("epoch")).toString()
-        scope.launch {
+        args.put("op",op)
+        if (!args.has("epoch")) args.put("epoch",state.optLong("epoch"))
+        val remote = op == "search" || (op == "research" && keys.enabled) ||
+            (op == "adopt" && page.has("evidence"))
+        val progress = if (remote) AlertDialog.Builder(this).setTitle("深搜")
+            .setMessage("准备资料…").setCancelable(false).setNegativeButton("取消",null).show() else null
+        val task = scope.launch {
             try {
+                val job = coroutineContext.job
                 val result = withContext(Dispatchers.IO) {
-                    JSONObject(dispatch(filesDir.resolve("reading-demo.db").path,data))
+                    if (remote) client.execute(args) { stage ->
+                        job.ensureActive()
+                        runOnUiThread {
+                            progress?.setMessage(stage)
+                            if (stage == "保存书页…") progress?.getButton(AlertDialog.BUTTON_NEGATIVE)?.isEnabled = false
+                        }
+                    } else JSONObject(dispatch(filesDir.resolve("reading-demo.db").path,args.toString()))
                 }
                 if (result.has("error")) {
                     message(result.getString("error"))
@@ -83,9 +99,22 @@ class ReaderActivity : Activity() {
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: ReaderError) {
+                val cached = args.has("searchMessage") && !args.has("analysis")
+                AlertDialog.Builder(this@ReaderActivity).setTitle("没有修改原文")
+                    .setMessage(e.explanation).setNegativeButton("关闭",null)
+                    .setNeutralButton("配置渠道") { _,_ -> providers() }
+                    .apply {
+                        if (cached) setPositiveButton("复用搜索结果重试分析") { _,_ -> request(op,args) }
+                    }.show()
             } catch (e: Exception) {
                 message("暂时无法打开书页，请重试")
-            } finally { busy = false }
+            } finally { progress?.dismiss(); busy = false }
+        }
+        progress?.getButton(AlertDialog.BUTTON_NEGATIVE)?.setOnClickListener {
+            task.cancel()
+            progress.dismiss()
+            message("已停止后续步骤，已发出的请求可能计费")
         }
     }
 
@@ -123,7 +152,7 @@ class ReaderActivity : Activity() {
             gravity = Gravity.CENTER
             typeface = Typeface.create("serif",Typeface.ITALIC)
         }, LinearLayout.LayoutParams(0,-2,1f))
-        bar.addView(action("探索树") { library() })
+        bar.addView(action("搜索") { search() })
         bar.addView(action("更多") { menu() })
         root.addView(bar)
         root.addView(rule(),-1,1)
@@ -137,6 +166,7 @@ class ReaderActivity : Activity() {
             depth++
         }
         content.addView(label(if (original) "原始版本   /   只读" else
+            if (page.has("evidence")) "联网研究   /   DeepSeek · 第 $depth 层" else
             if (child) "离线研究样例   /   第 $depth 层" else
             if (id == 0) "深搜   /   离线示例" else "我的书页",13,clay))
         content.addView(label(page.getString("title"),29).apply {
@@ -165,10 +195,16 @@ class ReaderActivity : Activity() {
             if (!original) customSelectionActionModeCallback = selectionMenu(this,child)
         }
         content.addView(article)
+        if (page.has("evidence")) {
+            val notes = page.getJSONObject("evidence")
+            val refs = notes.getJSONArray("sources")
+            content.addView(action("检索资料与来源  ·  ${refs.length()}") { showSources(notes) })
+        }
         if (source != null && !original) {
             content.addView(action("查看采纳来源  ↗") { open(source.getInt("page")) })
         }
-        content.addView(label(if (original) "原始版本保留在设备上" else
+        content.addView(label(if (original) "原始版本保留在设备上" else if (keys.enabled)
+            "长按文字进行联网深搜。采纳后才会改写上页，可随时撤销。" else
             "长按文字可深搜或补充问题。离线样例可试选「腺苷」和「受体」。",14,muted).apply {
             setPadding(0,dp(24),0,0)
         })
@@ -225,10 +261,73 @@ class ReaderActivity : Activity() {
     }
 
     private fun ask(range: JSONObject) {
-        input("想进一步了解什么？","", "打开离线样例") {
+        input("想进一步了解什么？","", if (keys.enabled) "联网深搜" else "打开离线样例") {
             request("research",range.put("question",it))
         }
     }
+    private fun search() {
+        if (!keys.enabled) { providers(); return }
+        input("想深入了解什么？","","联网搜索") {
+            if (it.isNotBlank()) request("search",JSONObject().put("question",it.trim()))
+        }
+    }
+
+    private fun providers() {
+        val form = stack().apply { setPadding(dp(22),dp(12),dp(22),0) }
+        fun secret(name: String) = EditText(this).apply {
+            hint = name
+            isSingleLine = true
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            form.addView(this)
+        }
+        form.addView(label(if (keys.enabled) "已配置 · 重新填写将替换两个密钥" else "密钥仅在本机加密保存",14,clay))
+        val searchKey = secret("DeepSeek 官方 API Key")
+        val goKey = secret("OpenCode Go API Key")
+        form.addView(label("搜索用 DeepSeek Flash 的联网工具。问题、选区及附近上下文会发送到官方服务，全文提问会发送全文。\n\n分析和融合用 OpenCode Go 的 DeepSeek V4.1 Flash。会发送研究资料或采纳片段及待改段落。请确认订阅允许该用途，额度不足时不会自动切换服务。",14,muted))
+        val dialog = AlertDialog.Builder(this).setTitle("联网与模型").setView(ScrollView(this).apply { addView(form) })
+            .setNegativeButton("取消",null).setPositiveButton("保存并启用",null)
+            .apply { if (keys.enabled) setNeutralButton("清除密钥") { _,_ -> keys.clear(); render() } }.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val a = searchKey.text.toString().trim()
+            val b = goKey.text.toString().trim()
+            if (a.isBlank() || b.isBlank() || a == b) {
+                message("请分别填写两个渠道的独立密钥")
+            } else {
+                try {
+                    keys.save(a,b)
+                    dialog.dismiss()
+                    savePosition()
+                    render()
+                    message("已启用联网深搜")
+                } catch (_: Exception) { message("无法加密保存密钥") }
+            }
+        }
+    }
+
+    private fun showSources(notes: JSONObject) {
+        val refs = notes.getJSONArray("sources")
+        val list = stack().apply { setPadding(dp(22),dp(10),dp(22),dp(16)) }
+        list.addView(label(notes.getString("summary"),16))
+        for (i in 0 until refs.length()) {
+            val entry = refs.getJSONObject(i)
+            val uri = android.net.Uri.parse(entry.getString("url"))
+            val host = uri.host ?: continue
+            if (uri.scheme !in listOf("https","http") || uri.userInfo != null) continue
+            list.addView(action(entry.optString("title").ifBlank { host }) {
+                try {
+                    startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,uri)
+                        .addCategory(android.content.Intent.CATEGORY_BROWSABLE))
+                } catch (_: Exception) { message("无法打开外部链接") }
+            })
+            list.addView(label(host+"  "+entry.optString("published").take(10),13,muted))
+            if (entry.optString("snippet").isNotBlank()) list.addView(label(entry.getString("snippet"),15))
+        }
+        AlertDialog.Builder(this).setTitle("搜索摘要与原始来源")
+            .setView(ScrollView(this).apply { addView(list) }).setPositiveButton("关闭",null).show()
+    }
+
     private fun edit(create: Boolean) {
         input(if (create) "新书页" else "编辑正文",
             if (create) "" else version.getString("text"),"保存") {
@@ -248,7 +347,7 @@ class ReaderActivity : Activity() {
             .setPositiveButton(confirm) { _,_ -> done(field.text.toString()) }.show()
     }
     private fun menu() {
-        AlertDialog.Builder(this).setItems(arrayOf("新建书页","查看原始版本","版本历史","书库")) { _,i ->
+        AlertDialog.Builder(this).setItems(arrayOf("新建书页","查看原始版本","版本历史","书库与探索树","联网与模型")) { _,i ->
             when (i) {
                 0 -> edit(true)
                 1 -> { savePosition(); original = true; render() }
@@ -260,6 +359,7 @@ class ReaderActivity : Activity() {
                             .setPositiveButton("关闭",null).show()
                     }.show()
                 }
+                4 -> providers()
                 else -> library()
             }
         }.show()

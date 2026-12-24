@@ -1,4 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application android:label="深搜" android:theme="@style/Paper" android:allowBackup="false">
         <activity android:name=".ReaderActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
             <intent-filter>

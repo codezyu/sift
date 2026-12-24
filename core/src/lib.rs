@@ -3,6 +3,7 @@ use serde_json::{json, Value};
 use std::error::Error;
 
 uniffi::setup_scaffolding!();
+mod research;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -83,11 +84,22 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
                 id
             }
         }
+        "search" => {
+            let question = req["question"].as_str().ok_or("请填写问题")?;
+            let mut root = research::article(question,req)?;
+            root["question"] = json!(question);
+            pages.push(root);
+            pages.len()-1
+        }
         "research" => {
             let (part,end) = selection(text,req)?;
             let question = req["question"].as_str().unwrap_or("").trim();
             let title = if question.is_empty() { part } else { question };
-            let mut child = page(&title.chars().take(70).collect::<String>(),sample(part));
+            let mut child = if req["online"] == true {
+                research::article(title,req)?
+            } else {
+                page(&title.chars().take(70).collect::<String>(),sample(part))
+            };
             child["parent"] = json!(id);
             child["base"] = json!(head(p));
             child["quote"] = json!(part);
@@ -106,9 +118,14 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
             let original = body(base);
             let anchor = p["anchor"].as_u64().unwrap() as usize;
             let end = original[anchor..].find("\n\n").map_or(original.len(),|n| anchor+n);
-            let merged = format!("{}\n\n{}{}", &original[..end],part,&original[end..]);
+            let (merged,start,length) = if !p["evidence"].is_null() {
+                research::merge(base,p,req)?
+            } else {
+                (format!("{}\n\n{}{}", &original[..end],part,&original[end..]),
+                 original[..end].encode_utf16().count()+2,part.encode_utf16().count())
+            };
             let source = json!({"page":id,"version":head(p),"excerpt":part,
-                "start":original[..end].encode_utf16().count()+2,"length":part.encode_utf16().count()});
+                "start":start,"length":length});
             revise(&mut pages[parent],&merged,source);
             parent
         }
@@ -133,6 +150,7 @@ fn run(db: &mut Connection, req: &Value) -> Result<Value> {
         Some(s) => serde_json::from_str(&s)?,
         None => initial()
     };
+    if req["plan"] == true { return research::plan(&state,req); }
     apply(&mut state,req)?;
     if req["op"] != "read" {
         tx.execute("INSERT OR REPLACE INTO notebook VALUES (1,?1)",[state.to_string()])?;
