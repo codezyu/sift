@@ -9,7 +9,6 @@ import android.view.ViewGroup
 import android.widget.TextView
 import androidx.test.espresso.intent.Intents
 import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
-import androidx.test.espresso.intent.matcher.IntentMatchers.hasData
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Test
 
@@ -62,7 +61,10 @@ class TabsTest {
                 Intents.intending(hasAction(Intent.ACTION_VIEW))
                     .respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK,null))
                 expect("检查更新",true)
-                Intents.intended(hasData("https://github.com/codezyu/sift/releases/latest"))
+                check(Intents.getIntents().any {
+                    it.action == Intent.ACTION_VIEW &&
+                        it.dataString == "https://github.com/codezyu/sift/releases/latest"
+                })
             } finally { Intents.release() }
             expect("主页",true)
             expect("新建书页")
