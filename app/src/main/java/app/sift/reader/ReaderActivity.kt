@@ -251,7 +251,7 @@ class ReaderActivity : Activity() {
             setLineSpacing(0f,1.64f)
             setTextIsSelectable(true)
             highlightColor = Color.rgb(240,211,180)
-            textClassifier = android.view.textclassifier.TextClassifier.NO_OP
+            setTextClassifier(android.view.textclassifier.TextClassifier.NO_OP)
         }
         content.addView(article)
         val retry = action("图片加载失败 · 点此重试") {}
