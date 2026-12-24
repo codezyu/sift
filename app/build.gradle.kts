@@ -13,8 +13,8 @@ android {
         applicationId = "app.sift.reader"
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.3.1"
+        versionCode = 5
+        versionName = "0.4.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     sourceSets.getByName("main") {
@@ -23,6 +23,8 @@ android {
     }
 }
 dependencies {
+    implementation("org.jsoup:jsoup:1.18.3")
+    implementation("io.coil-kt:coil:2.7.0")
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("net.java.dev.jna:jna:5.16.0@aar")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")

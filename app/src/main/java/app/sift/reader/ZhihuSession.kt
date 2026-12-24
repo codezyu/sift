@@ -45,8 +45,8 @@ object ZhihuSite {
             (host == "zhihu.com" || host.endsWith(".zhihu.com")) &&
             uri.encodedAuthority == host + if (uri.port == 443) ":443" else ""
     }
-    fun search(query: String): String = Uri.parse(HOME+"search").buildUpon()
-        .appendQueryParameter("type","content").appendQueryParameter("q",query).build().toString()
+    fun search(query: String): String = Uri.parse(HOME+"api/v4/search_v3?t=general&offset=0&limit=20&search_source=Normal").buildUpon()
+        .appendQueryParameter("q",query).build().toString()
 }
 
 sealed class Account {
@@ -87,13 +87,14 @@ class ZhihuSession(context: Context) {
 
     // The browser jar is authoritative while browsing. Only restore a cleanly
     // parked snapshot once, never a stale backup after a server-side logout.
-    suspend fun resume() = lock.withLock {
+    suspend fun resume() = lock.withLock { restoreJar() }
+    private suspend fun restoreJar() {
         jar.setAcceptCookie(true)
         if (prefs.getBoolean(CLEARING,false)) {
             erase()
-            return@withLock
+            return
         }
-        val blob = prefs.getString(SEALED,null) ?: return@withLock
+        val blob = prefs.getString(SEALED,null) ?: return
         val rows = withContext(Dispatchers.IO) {
             val bytes = Base64.decode(blob,Base64.NO_WRAP)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -109,9 +110,10 @@ class ZhihuSession(context: Context) {
         check(prefs.edit().remove(SEALED).commit())
     }
 
-    suspend fun park() = lock.withLock {
+    suspend fun park() = lock.withLock { archiveJar() }
+    private suspend fun archiveJar() {
         flush()
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)) return@withLock
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)) return
         val rows = JSONArray()
         val origins = listOf(ZhihuSite.HOME,"https://zhuanlan.zhihu.com/",ZhihuSite.ME)
         val seen = mutableSetOf<String>()
@@ -126,7 +128,7 @@ class ZhihuSession(context: Context) {
                 if (seen.add(identity)) rows.put(JSONObject().put("url",url).put("line",saved))
             }
         }
-        if (rows.length() == 0) return@withLock
+        if (rows.length() == 0) return
         withContext(Dispatchers.IO) {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE,key())
@@ -141,6 +143,45 @@ class ZhihuSession(context: Context) {
             install(row.getString("url"),parts[0].substringBefore("=")+"=; Max-Age=0; "+attrs.joinToString(";"))
         }
         flush()
+    }
+
+    // One session owner at a time: the account screen must not replace
+    // cookies between an API request and processing its response.
+    suspend fun fetch(url: String): JSONObject = lock.withLock {
+        require(url.startsWith("https://www.zhihu.com/api/") && ZhihuSite.allowed(Uri.parse(url)))
+        restoreJar()
+        try {
+            val cookies = jar.getCookie(url)?.takeIf { it.isNotBlank() }
+                ?: throw LoginNeeded("登录知乎后，在这里阅读推荐内容。")
+            val (status,updates,body) = withContext(Dispatchers.IO) {
+                val conn = URL(url).openConnection() as HttpsURLConnection
+                try {
+                    conn.instanceFollowRedirects = false
+                    conn.useCaches = false
+                    conn.connectTimeout = 9000
+                    conn.readTimeout = 16000
+                    conn.setRequestProperty("Cookie",cookies)
+                    conn.setRequestProperty("Accept","application/json")
+                    conn.setRequestProperty("Referer",ZhihuSite.HOME)
+                    val status = conn.responseCode
+                    val updates = conn.headerFields.entries.filter {
+                        it.key.equals("Set-Cookie",true)
+                    }.flatMap { it.value }
+                    Triple(status,updates,if (status == 200) conn.inputStream.bufferedReader().use { it.readText() } else "")
+                } finally { conn.disconnect() }
+            }
+            updates.forEach { install(url,it) }
+            when (status) {
+                200 -> if (!body.trimStart().startsWith("{")) throw LoginNeeded("请先完成知乎登录或验证。")
+                401, in 300..399 -> throw LoginNeeded("知乎登录已失效，请重新登录。")
+                403 -> throw LoginNeeded("知乎拒绝访问，请确认账号权限或完成验证。")
+                429 -> throw ReaderError("知乎请求过于频繁，请稍后刷新。")
+                else -> throw ReaderError("知乎暂时无法加载（HTTP $status）")
+            }
+            withContext(Dispatchers.Default) { JSONObject(body) }
+        } finally {
+            withContext(kotlinx.coroutines.NonCancellable) { archiveJar() }
+        }
     }
 
     suspend fun logout() = lock.withLock { erase() }

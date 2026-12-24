@@ -69,6 +69,10 @@ pub(super) fn plan(state:&Value, req:&Value) -> Result<Value> {
     let p = &pages[state["current"].as_u64().unwrap_or(0) as usize];
     if req["op"] != "search" && p.is_null() { return Err("请先打开书页".into()); }
     let question = req["question"].as_str().unwrap_or("").trim();
+    if req["op"] == "summary" {
+        return Ok(chat("仅根据提供的文章提炼核心论点、证据和局限，写一段简明摘要，不补充外部事实。",
+            json!({"title":p["title"],"text":body(p)})));
+    }
     if req["op"] == "adopt" {
         let parent = &pages[p["parent"].as_u64().ok_or("没有上页")? as usize];
         let (_,_,target) = paragraph(parent,p)?;
@@ -100,8 +104,16 @@ pub(super) fn plan(state:&Value, req:&Value) -> Result<Value> {
 }
 
 pub(super) fn article(title:&str, req:&Value) -> Result<Value> {
+    if req["op"] == "summary" {
+        let mut child = page("文章摘要", answer(&req["analysis"])?);
+        child["summary"] = json!(true);
+        return Ok(child);
+    }
     let notes = evidence(&req["searchMessage"])?;
-    let mut child = page(&title.chars().take(70).collect::<String>(),answer(&req["analysis"])?);
+    let only = req["searchOnly"] == true;
+    let text = answer(if only { &req["searchMessage"] } else { &req["analysis"] })?;
+    let mut child = page(&title.chars().take(70).collect::<String>(),text);
+    child["searchOnly"] = json!(only);
     child["evidence"] = notes;
     Ok(child)
 }

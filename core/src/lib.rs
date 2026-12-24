@@ -99,8 +99,23 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
     if req["epoch"] != state["epoch"] { return Err("页面已更新，请重新打开后操作".into()); }
     let id = state["current"].as_u64().unwrap_or(0) as usize;
     let pages = state["pages"].as_array_mut().unwrap();
-    if pages.is_empty() && !matches!(op, "new" | "search") { return Err("请先打开书页".into()); }
+    if pages.is_empty() && !matches!(op, "new" | "search" | "import") { return Err("请先打开书页".into()); }
     let target = match op {
+        "import" => {
+            let source = &req["origin"];
+            let key = source["key"].as_str().filter(|v| !v.is_empty()).ok_or("缺少来源标识")?;
+            if let Some(existing) = pages.iter().position(|p| p["origin"]["key"] == key) {
+                existing
+            } else {
+                let title = req["title"].as_str().ok_or("缺少标题")?;
+                let text = req["text"].as_str().unwrap_or("").trim();
+                if text.is_empty() { return Err("未获取到正文".into()); }
+                let mut root = page(title,text);
+                root["origin"] = source.clone();
+                pages.push(root);
+                pages.len()-1
+            }
+        }
         "open" => req["id"].as_u64().ok_or("页面不存在")? as usize,
         "new" | "edit" => {
             let content = req["text"].as_str().ok_or("缺少正文")?.trim();
@@ -122,7 +137,7 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
             pages.push(root);
             pages.len()-1
         }
-        "research" => {
+        "research" | "summary" => {
             let p = &pages[id];
             let (part,end) = selection(body(p),req)?;
             let question = req["question"].as_str().unwrap_or("").trim();

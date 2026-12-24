@@ -20,7 +20,7 @@ class ReaderError(val explanation: String) : Exception(explanation)
 
 class ApiKeys(context: Context) {
     private val prefs = context.getSharedPreferences("providers", Context.MODE_PRIVATE)
-    val enabled get() = prefs.contains("keys")
+
     private fun key(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         val alias = "sift-api-v1"
@@ -32,15 +32,15 @@ class ApiKeys(context: Context) {
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore")
             .apply { init(spec) }.generateKey()
     }
-    fun save(search: String, analysis: String) {
+    private fun save(data: JSONObject) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE,key())
-        val bytes = JSONObject().put("search",search).put("analysis",analysis).toString().toByteArray()
+        val bytes = data.toString().toByteArray()
         val encrypted = cipher.iv + cipher.doFinal(bytes)
         prefs.edit().putString("keys",Base64.encodeToString(encrypted,Base64.NO_WRAP)).apply()
     }
-    fun get(): JSONObject {
-        if (!enabled) throw ReaderError("请先在「设置 → 联网与模型」配置两个渠道。")
+    private fun read(): JSONObject {
+        if (!prefs.contains("keys")) return JSONObject()
         return try {
             val bytes = Base64.decode(prefs.getString("keys",""),Base64.NO_WRAP)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -48,15 +48,87 @@ class ApiKeys(context: Context) {
             JSONObject(String(cipher.doFinal(bytes,12,bytes.size-12),Charsets.UTF_8))
         } catch (_: Exception) { throw ReaderError("密钥无法解密，请重新配置。") }
     }
-    fun clear() { prefs.edit().clear().apply() }
+    @Synchronized fun pool(service: Service) = KeyPool(read(),service)
+    @Synchronized fun update(service: Service, block: KeyPool.()->Unit) {
+        val data = read()
+        KeyPool(data,service).block()
+        save(data)
+    }
+    @Synchronized fun route(task: Role): String {
+        val data = read()
+        val pool = KeyPool(data,task.service)
+        val token = pool.resolve(task)
+        if (pool.rotation) save(data)
+        return token
+    }
+}
+
+enum class Service(val slot: String, val title: String) {
+    SEARCH("search","DeepSeek · 联网搜索"), ANALYSIS("analysis","OpenCode Go · 内容分析")
+}
+enum class Role(val service: Service, val title: String) {
+    SEARCH(Service.SEARCH,"主动搜索"), RESEARCH(Service.SEARCH,"选区与全文深搜"),
+    ANALYZE(Service.ANALYSIS,"研究分析"), SUMMARY(Service.ANALYSIS,"文章摘要"),
+    MERGE(Service.ANALYSIS,"采纳融合")
+}
+
+// Names and routing rules are encrypted in the same record as the credentials.
+class KeyPool(root: JSONObject, val service: Service) {
+    private val config = root.optJSONObject(service.slot) ?: JSONObject().also {
+        val previous = root.optString(service.slot)
+        if (previous.isNotBlank()) it.put("entries",JSONObject().put("默认",previous))
+        root.put(service.slot,it)
+    }
+    private fun child(name: String) = config.optJSONObject(name) ?: JSONObject().also { config.put(name,it) }
+    private val entries = child("entries")
+    private val routes = child("routes")
+    val names get() = entries.keys().asSequence().toList().sorted()
+    val rotation get() = config.optBoolean("rotate")
+    val primary get() = config.optString("primary").takeIf(entries::has) ?: names.firstOrNull()
+    fun pinned(role: Role) = routes.optString(role.name).takeIf(entries::has)
+    fun add(name: String, token: String) {
+        require(name.isNotBlank() && name.length <= 32 && !entries.has(name)) { "请输入不同的密钥名称（最多 32 字）" }
+        require(token.isNotEmpty() && token.all { it.code in 33..126 } && names.none { entries.getString(it) == token }) {
+            "密钥无效或已存在"
+        }
+        val old = primary
+        entries.put(name,token)
+        config.put("primary",old ?: name)
+    }
+    fun remove(name: String) {
+        entries.remove(name)
+        Role.entries.forEach { if (routes.optString(it.name) == name) routes.remove(it.name) }
+        if (entries.length() < 2) config.put("rotate",false)
+    }
+    fun policy(fixed: String?) {
+        require(if (fixed == null) names.size > 1 else entries.has(fixed))
+        config.put("rotate",fixed == null).put("next",0)
+        if (fixed != null) config.put("primary",fixed)
+    }
+    fun pin(role: Role, name: String?) {
+        require(role.service == service && (name == null || entries.has(name)))
+        if (name == null) routes.remove(role.name) else routes.put(role.name,name)
+    }
+    fun resolve(role: Role): String {
+        require(role.service == service)
+        val fallback = primary ?: throw ReaderError("请先在设置中添加 " + service.title + " 密钥")
+        val name = pinned(role) ?: if (rotation) {
+            val available = names
+            val index = config.optInt("next") % available.size
+            config.put("next",(index+1)%available.size)
+            available[index]
+        } else fallback
+        return entries.getString(name)
+    }
 }
 
 class ModelTransport(private val keys: ApiKeys) {
-    fun post(search: Boolean, payload: JSONObject, session: String): JSONObject {
+    fun post(role: Role, payload: JSONObject, session: String): JSONObject {
+        val search = role.service == Service.SEARCH
         val channel = if (search) "DeepSeek 联网搜索" else "OpenCode Go"
         val endpoint = if (search) "https://api.deepseek.com/chat/completions"
             else "https://opencode.ai/inference/go/openai/v1/chat/completions"
-        val key = keys.get().getString(if (search) "search" else "analysis")
+        val key = keys.route(role)
         val connection = URL(endpoint).openConnection() as HttpsURLConnection
         try {
             connection.apply {
@@ -67,7 +139,7 @@ class ModelTransport(private val keys: ApiKeys) {
                 doOutput = true
                 setRequestProperty("Authorization","Bearer $key")
                 setRequestProperty("Content-Type","application/json; charset=utf-8")
-                setRequestProperty("User-Agent","Sift-Android/0.2")
+                setRequestProperty("User-Agent","Sift-Android/0.4")
                 if (!search) setRequestProperty("x-opencode-session",session)
                 val data = payload.toString().toByteArray()
                 setFixedLengthStreamingMode(data.size)
@@ -103,7 +175,7 @@ enum class Phase(val label: String) {
 // No SQL transaction spans a network call.
 class ResearchClient(
     private val path: String,
-    private val post: (Boolean, JSONObject, String) -> JSONObject
+    private val post: (Role, JSONObject, String) -> JSONObject
 ) {
     fun execute(args: JSONObject, checkpoint: (Phase)->Unit): JSONObject {
         val session = args.optString("session").ifBlank { java.util.UUID.randomUUID().toString() }
@@ -115,14 +187,20 @@ class ResearchClient(
         }
         val merge = args.getString("op") == "adopt"
         args.put("plan",true)
-        if (!merge && !args.has("searchMessage")) {
+        val summary = args.getString("op") == "summary"
+        if (!merge && !summary && !args.has("searchMessage")) {
             checkpoint(Phase.SEARCH)
-            args.put("searchMessage",post(true,callCore(),session))
+            args.put("searchMessage",post(if (args.getString("op") == "search") Role.SEARCH else Role.RESEARCH,callCore(),session))
+        }
+        if (args.optBoolean("searchOnly")) {
+            checkpoint(Phase.COMMIT)
+            args.remove("plan")
+            return callCore()
         }
         checkpoint(if (merge) Phase.MERGE else Phase.ANALYZE)
         val draft = callCore()
-        args.put("retryAnalysis",!merge)
-        args.put("analysis",post(false,draft,session))
+        args.put("retryAnalysis",!merge && !summary)
+        args.put("analysis",post(if (merge) Role.MERGE else if (summary) Role.SUMMARY else Role.ANALYZE,draft,session))
         args.remove("retryAnalysis")
         checkpoint(Phase.COMMIT)
         args.remove("plan")

@@ -1,0 +1,51 @@
+package app.sift.reader
+
+import androidx.test.platform.app.InstrumentationRegistry
+import app.sift.bridge.dispatch
+import org.json.JSONObject
+import org.junit.Test
+import java.io.File
+
+class SourceTest {
+    @Test fun routingAndLegacy() {
+        val data = JSONObject().put("search","old").put("analysis","go")
+        val search = KeyPool(data,Service.SEARCH)
+        check(search.resolve(Role.SEARCH)=="old")
+        search.add("secondary","new")
+        search.policy(null)
+        val first = search.resolve(Role.SEARCH)
+        check(KeyPool(data,Service.SEARCH).resolve(Role.SEARCH)!=first)
+        search.pin(Role.RESEARCH,"secondary")
+        check(search.resolve(Role.RESEARCH)=="new")
+        search.remove("secondary")
+        check(search.resolve(Role.RESEARCH)=="old")
+        check(KeyPool(data,Service.ANALYSIS).resolve(Role.MERGE)=="go")
+        check(runCatching { search.resolve(Role.MERGE) }.isFailure)
+    }
+
+    @Test fun cardToTreeAndReopen() {
+        val item = """{"type":"answer","id":123,"question":{"id":456,"title":"<em>问题</em>"},"excerpt":"摘录","author":{"name":"作者"}}"""
+        val cards = ZhihuFeed.cards(JSONObject("""{"data":[{"target":$item},{"object":$item}]}"""))
+        val card = cards.single()
+        check(card.title=="问题")
+        val detail = JSONObject(item).put("content","<p>完整正文</p><img src='https://pic.zhimg.com/sample.jpg'><p>原文第二段</p>")
+        val data = ZhihuFeed.article(card,detail).put("op","import")
+        check(data.getJSONObject("origin").getJSONArray("images").length()==1)
+        check(runCatching { ZhihuFeed.article(card,JSONObject(item)) }.isFailure)
+        val file = File.createTempFile("tree",".db",InstrumentationRegistry.getInstrumentation().targetContext.cacheDir)
+        fun commit(req:JSONObject,n:Int) = JSONObject(dispatch(file.path,req.put("epoch",n).toString()))
+        try {
+            val first = commit(data,0)
+            val root = first.getJSONArray("pages").getJSONObject(0)
+            check(root.getString("original").contains("完整正文") && !root.has("parent"))
+            val client = ResearchClient(file.path) { role, payload, _ ->
+                check(role==Role.RESEARCH && payload.toString().contains("完整正文"))
+                JSONObject("""{"content":"研究结果","server_tool_calls":[{"calls":[{"type":"deepseek_web_search","action":{"type":"search"},"status":"completed","sources":[{"url":"https://example.org"}]}]}]}""")
+            }
+            val result = client.execute(JSONObject("""{"op":"research","start":0,"end":4,"epoch":1,"searchOnly":true}""")) {}
+            check(result.getJSONArray("pages").getJSONObject(1).getInt("parent")==0)
+            val reopened = commit(data,2)
+            check(reopened.getInt("current")==0 && reopened.getJSONArray("pages").length()==2)
+        } finally { file.delete() }
+    }
+}

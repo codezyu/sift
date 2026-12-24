@@ -1,5 +1,6 @@
 package app.sift.reader
 
+import coil.load
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
@@ -84,12 +85,19 @@ class ReaderActivity : Activity() {
 
     private fun request(op: String, args: JSONObject = JSONObject()) {
         if (busy) return
-        val remote = op in setOf("search","research","adopt")
-        if (remote && !keys.enabled) {
-            providers()
-            return
+        val remote = op in setOf("search","research","adopt","summary")
+        if (remote) {
+            val search = op == "search" || op == "research"
+            try {
+                val service = if (search && !args.has("searchMessage")) Service.SEARCH else Service.ANALYSIS
+                if (keys.pool(service).names.isEmpty()) {
+                    message("请先在设置中添加 " + service.title + " 密钥")
+                    return
+                }
+                if (search) args.put("searchOnly",keys.pool(Service.ANALYSIS).names.isEmpty())
+            } catch (e:ReaderError) { message(e.explanation); return }
         }
-        busy = true
+        tabScroll?.let { offsets[tab] = it.scrollY }; busy = true
         savePosition()
         args.put("op",op)
         if (!args.has("epoch")) args.put("epoch",state.optLong("epoch"))
@@ -129,7 +137,6 @@ class ReaderActivity : Activity() {
                 val cached = args.optBoolean("retryAnalysis")
                 AlertDialog.Builder(this@ReaderActivity).setTitle("没有修改原文")
                     .setMessage(e.explanation).setNegativeButton("关闭",null)
-                    .setNeutralButton("配置渠道") { _,_ -> providers() }
                     .apply {
                         if (cached) setPositiveButton("复用搜索结果重试分析") { _,_ -> request(op,args) }
                     }.show()
@@ -177,6 +184,8 @@ class ReaderActivity : Activity() {
             renderTabs(root)
             return
         }
+        tabScroll = null
+        feed.container = null; results.container = null
         val child = page.has("parent")
         val bar = stack(true)
         bar.setPadding(dp(10),dp(4),dp(10),dp(4))
@@ -201,12 +210,23 @@ class ReaderActivity : Activity() {
             depth++
         }
         content.addView(label(if (original) "原始版本   /   只读" else
+            if (page.has("origin")) "知乎 · " + page.getJSONObject("origin").getString("kind") else
+            if (page.optBoolean("summary")) "文章摘要" else
             if (page.has("evidence")) (if (child) "联网研究   /   DeepSeek · 第 $depth 层" else "联网搜索   /   DeepSeek") else
             if (child) "研究笔记   /   第 $depth 层" else "我的书页",13,clay))
         content.addView(label(page.getString("title"),29).apply {
             typeface = Typeface.create("serif",Typeface.BOLD)
             setPadding(0,dp(12),0,dp(18))
         })
+        page.optJSONObject("origin")?.let { origin ->
+            content.addView(label(origin.getString("author")+"  ·  知乎原文 ↗",14,clay).apply {
+                setPadding(0,0,0,dp(20))
+                setOnClickListener {
+                    try { startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(origin.getString("url")))) }
+                    catch (_:Exception) { message("无法打开来源") }
+                }
+            })
+        }
         if (child) {
             content.addView(label("摘自上页   ·   "+page.getString("quote"),14,muted).apply {
                 maxLines = 3
@@ -229,6 +249,15 @@ class ReaderActivity : Activity() {
             if (!original) customSelectionActionModeCallback = selectionMenu(this,child)
         }
         content.addView(article)
+        page.optJSONObject("origin")?.optJSONArray("images")?.let { images ->
+            for (i in 0 until images.length()) {
+                content.addView(label("图 "+(i+1),13,muted))
+                content.addView(ImageView(this).apply {
+                    adjustViewBounds = true
+                    load(images.getString(i)) { size(1080,1600) }
+                },LinearLayout.LayoutParams(-1,-2))
+            }
+        }
         if (page.has("evidence")) {
             val notes = page.getJSONObject("evidence")
             val refs = notes.getJSONArray("sources")
@@ -237,9 +266,8 @@ class ReaderActivity : Activity() {
         if (source != null && !original) {
             content.addView(action("查看采纳来源  ↗") { open(source.getInt("page")) })
         }
-        content.addView(label(if (original) "原始版本保留在设备上" else if (keys.enabled)
-            "长按文字进行联网深搜。采纳后才会改写上页，可随时撤销。" else
-            "在设置中配置联网与模型后，即可长按文字深搜。",14,muted).apply {
+        content.addView(label(if (original) "原始版本保留在设备上" else
+            "长按文字进行联网深搜。采纳后才会改写上页，可随时撤销。",14,muted).apply {
             setPadding(0,dp(24),0,0)
         })
         val reader = ScrollView(this)
@@ -299,36 +327,114 @@ class ReaderActivity : Activity() {
             request("research",range.put("question",it))
         }
     }
-    private fun providers() {
-        val form = stack().apply { setPadding(dp(22),dp(12),dp(22),0) }
-        fun secret(name: String) = EditText(this).apply {
-            hint = name
-            isSingleLine = true
-            isSaveEnabled = false
-            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
-            form.addView(this)
+    private val zhihu by lazy { ZhihuSession(this) }
+    private val feed = FeedState()
+    private val results = FeedState()
+    private class FeedState {
+        var items = emptyList<ZhihuCard>()
+        var note = ""
+        var term = ""
+        var loading = false
+        var started = false
+        var job: Job? = null
+        var container: LinearLayout? = null
+    }
+    private var opening: Job? = null
+    private var tabScroll: ScrollView? = null
+    private val offsets = mutableMapOf<Tab,Int>()
+    private fun fetchCards(list:FeedState, term:String = "") {
+        if (list.loading) return
+        list.started = true
+        list.loading = true
+        if (list.term != term) list.items = emptyList()
+        list.term = term
+        list.note = "正在加载…"
+        paintCards(list)
+        list.job = scope.launch {
+            try {
+                val response = zhihu.fetch(if (term.isEmpty()) ZhihuFeed.RECOMMEND else ZhihuSite.search(term))
+                list.items = withContext(Dispatchers.Default) { ZhihuFeed.cards(response) }
+                list.note = if (list.items.isEmpty()) "暂时没有可阅读的回答或文章" else ""
+            } catch (e:CancellationException) { throw e }
+            catch (e:LoginNeeded) { list.note = "请在设置中登录知乎或完成验证。" }
+            catch (e:ReaderError) { list.note = e.explanation }
+            catch (_:Exception) { list.note = "加载失败，请检查网络后重试" }
+            finally {
+                if (isActive) { list.loading = false; paintCards(list) }
+            }
         }
-        form.addView(label(if (keys.enabled) "已配置 · 重新填写将替换两个密钥" else "密钥仅在本机加密保存",14,clay))
-        val searchKey = secret("DeepSeek 官方 API Key")
-        val goKey = secret("OpenCode Go API Key")
-        form.addView(label("搜索用 DeepSeek Flash 的联网工具。问题、选区及附近上下文会发送到官方服务，全文提问会发送全文。\n\n分析和融合用 OpenCode Go 的 DeepSeek V4.1 Flash。会发送研究资料或采纳片段及待改段落。请确认订阅允许该用途，额度不足时不会自动切换服务。",14,muted))
-        val dialog = AlertDialog.Builder(this).setTitle("联网与模型").setView(ScrollView(this).apply { addView(form) })
-            .setNegativeButton("取消",null).setPositiveButton("保存并启用",null)
-            .apply { if (keys.enabled) setNeutralButton("清除密钥") { _,_ -> keys.clear(); render() } }.show()
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val a = searchKey.text.toString().trim()
-            val b = goKey.text.toString().trim()
-            if (a.isBlank() || b.isBlank() || a == b) {
-                message("请分别填写两个渠道的独立密钥")
-            } else {
-                try {
-                    keys.save(a,b)
-                    dialog.dismiss()
-                    savePosition()
-                    render()
-                    message("已启用联网深搜")
-                } catch (_: Exception) { message("无法加密保存密钥") }
+    }
+
+    private fun paintCards(list:FeedState) {
+        val panel = list.container ?: return
+        panel.removeAllViews()
+        val bar = stack(true)
+        bar.addView(label(if (list === feed) "知乎推荐" else "知乎 · "+list.term,16,clay),
+            LinearLayout.LayoutParams(0,-2,1f))
+        if (!list.loading) bar.addView(action("刷新") { fetchCards(list,list.term) })
+        panel.addView(bar)
+        if (list.note.isNotEmpty()) panel.addView(label(list.note,14,muted).apply { setPadding(0,dp(10),0,dp(12)) })
+        for (item in list.items) {
+            val card = stack().apply {
+                setPadding(dp(16),dp(16),dp(16),dp(14))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(Color.rgb(255,254,250))
+                    setStroke(1,Color.rgb(225,219,207))
+                    cornerRadius = dp(12).toFloat()
+                }
+                isFocusable = true
+                setOnClickListener { readZhihu(item) }
+            }
+            card.addView(label(item.title,19).apply { typeface = Typeface.DEFAULT_BOLD })
+            val middle = stack(true).apply { setPadding(0,dp(10),0,dp(12)) }
+            middle.addView(label(item.excerpt,15,muted).apply {
+                maxLines = 3
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setLineSpacing(0f,1.25f)
+            },LinearLayout.LayoutParams(0,-2,1f))
+            item.thumbnail?.let { url ->
+                val pic = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; load(url) }
+                middle.addView(pic,LinearLayout.LayoutParams(dp(84),dp(68)).apply { leftMargin=dp(10) })
+            }
+            card.addView(middle)
+            val read = if (savedIndex(item) >= 0) "  ·  继续阅读" else ""
+            card.addView(label(item.author+"  ·  "+item.kind+"  ·  "+item.votes+" 赞同"+read,13,muted))
+            panel.addView(card,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(12) })
+        }
+    }
+    private fun savedIndex(item:ZhihuCard) = (0 until pages.length()).firstOrNull {
+        pages.getJSONObject(it).optJSONObject("origin")?.optString("key") == item.key
+    } ?: -1
+
+    private fun readZhihu(item:ZhihuCard) {
+        if (busy || opening?.isActive == true) return
+        val saved = savedIndex(item)
+        if (saved >= 0) { open(saved); return }
+        val dialog = AlertDialog.Builder(this).setMessage("正在获取知乎正文…")
+            .setNegativeButton("取消") { _,_ -> opening?.cancel() }.setCancelable(false).show()
+        opening = scope.launch {
+            try {
+                val detail = zhihu.fetch(item.detail)
+                val data = withContext(Dispatchers.Default) { ZhihuFeed.article(item,detail) }
+                request("import",data)
+            } catch (e:CancellationException) { throw e }
+            catch (e:ReaderError) { message(e.explanation) }
+            catch (e:LoginNeeded) { message(e.message.orEmpty()) }
+            catch (_:Exception) { message("正文加载失败，未修改书库") }
+            finally { dialog.dismiss() }
+        }
+    }
+
+    @Deprecated("Activity result")
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
+        super.onActivityResult(requestCode,resultCode,data)
+        if (requestCode == 61) {
+            for (list in listOf(feed,results)) {
+                list.job?.cancel()
+                list.items = emptyList()
+                list.loading = false
+                list.started = false
+                list.container = null
             }
         }
     }
@@ -379,6 +485,7 @@ class ReaderActivity : Activity() {
         scroll = null
         original = false
         reading = false
+        tabScroll?.let { offsets[tab] = it.scrollY }; tabScroll = null
         tab = next
         getSystemService(android.view.inputmethod.InputMethodManager::class.java)
             .hideSoftInputFromWindow(window.decorView.windowToken,0)
@@ -415,7 +522,9 @@ class ReaderActivity : Activity() {
             content.addView(line)
             content.addView(rule(),-1,1)
         }
-        fun linkZhihu() = startActivity(Intent(this,ZhihuActivity::class.java))
+        tabScroll = body
+        feed.container = null
+        results.container = null
         when (tab) {
             Tab.HOME -> {
                 if (pages.length() == 0) {
@@ -429,8 +538,10 @@ class ReaderActivity : Activity() {
                     val excerpt = version.getString("text").take(120).replace("\n"," ")
                     row(page.getString("title"),excerpt) { open(id) }
                 }
-                section("发现")
-                row("知乎推荐","浏览推荐、站内搜索与原文") { linkZhihu() }
+                val panel = stack()
+                feed.container = panel
+                content.addView(panel)
+                if (feed.started) paintCards(feed) else fetchCards(feed)
                 section("我的书库")
                 row("新建书页","") { edit(true) }
                 if (pages.length() > 0) {
@@ -464,7 +575,14 @@ class ReaderActivity : Activity() {
                     if (query.isBlank()) field.error = "请先输入问题"
                     else request("search",JSONObject().put("question",query.trim()))
                 })
-                if (!keys.enabled) row("配置联网与模型","开始搜索前需要配置两个渠道") { providers() }
+                content.addView(action("知乎站内搜索") {
+                    if (query.isBlank()) field.error = "请先输入问题"
+                    else fetchCards(results,query.trim())
+                })
+                val panel = stack()
+                results.container = panel
+                content.addView(panel)
+                if (results.started) paintCards(results)
                 val history = (pages.length()-1 downTo 0).filter {
                     val item = pages.getJSONObject(it)
                     item.has("evidence") && !item.has("parent")
@@ -476,8 +594,18 @@ class ReaderActivity : Activity() {
             }
             Tab.SETTINGS -> {
                 section("研究与阅读")
-                row("联网与模型",if (keys.enabled) "已配置" else "配置 DeepSeek 与 OpenCode Go") { providers() }
-                row("知乎账号","登录、阅读或退出知乎") { linkZhihu() }
+                for (service in Service.entries) {
+                    val info = try {
+                        val pool = keys.pool(service)
+                        if (pool.names.isEmpty()) "添加密钥与设置路由"
+                        else pool.names.size.toString()+" 把密钥 · "+if (pool.rotation) "轮询" else "默认 "+pool.primary
+                    } catch (_:ReaderError) { "密钥读取失败" }
+                    row(service.title,info) { KeySettings(this,keys) { render() }.show(service) }
+                }
+                row("知乎账号","登录、验证或退出知乎") {
+                    startActivityForResult(Intent(this,ZhihuActivity::class.java),61)
+                }
+                content.addView(label("联网深搜会发送选区和上下文，全文问题和摘要会发送全文。采纳时只发送选中材料及目标段落。密钥保存在本机，按任务指定或跟随渠道默认路由。",13,muted).apply { setPadding(0,dp(14),0,0) })
                 section("关于 Sift")
                 val installed = packageManager.getPackageInfo(packageName,0).versionName
                 row("检查更新","当前版本 $installed  ·  前往 GitHub Releases") { openLatestRelease() }
@@ -501,6 +629,7 @@ class ReaderActivity : Activity() {
         }
         root.addView(tabs)
         setContentView(root)
+        body.post { body.scrollTo(0,offsets[tab] ?: 0) }
     }
 
     private fun primary(title: String, select: ()->Unit) = action(title,select).apply {
@@ -525,7 +654,7 @@ class ReaderActivity : Activity() {
     }
 
     private fun menu() {
-        AlertDialog.Builder(this).setItems(arrayOf("新建书页","查看原始版本","版本历史","书库与探索树","知乎 · 登录与阅读")) { _,i ->
+        AlertDialog.Builder(this).setItems(arrayOf("新建书页","查看原始版本","版本历史","书库与探索树","生成文章摘要")) { _,i ->
             when (i) {
                 0 -> edit(true)
                 1 -> { savePosition(); original = true; render() }
@@ -537,7 +666,7 @@ class ReaderActivity : Activity() {
                             .setPositiveButton("关闭",null).show()
                     }.show()
                 }
-                4 -> startActivity(Intent(this,ZhihuActivity::class.java))
+                4 -> request("summary",JSONObject().put("whole",true).put("question","文章摘要"))
                 else -> library()
             }
         }.show()

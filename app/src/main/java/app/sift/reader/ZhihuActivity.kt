@@ -50,8 +50,7 @@ class ZhihuActivity : Activity() {
         browser = WebView(this)
         root.addView(browser,LinearLayout.LayoutParams(-1,0,1f))
         val foot = LinearLayout(this).apply { gravity = Gravity.CENTER }
-        foot.addView(toolbarButton("推荐") { navigate(ZhihuSite.HOME) })
-        foot.addView(toolbarButton("站内搜索") { search() })
+        foot.addView(toolbarButton("完成登录并返回深搜") { close(false) })
         foot.addView(toolbarButton("刷新") { browser.reload(); verify() })
         root.addView(foot)
         setContentView(root)
@@ -93,7 +92,7 @@ class ZhihuActivity : Activity() {
                 if (CookieManager.getInstance().getCookie(ZhihuSite.HOME).isNullOrEmpty()) {
                     navigate(ZhihuSite.LOGIN)
                 } else {
-                    navigate(ZhihuSite.HOME)
+                    navigate(ZhihuSite.LOGIN)
                     verify()
                 }
             } catch (e: CancellationException) {
@@ -112,6 +111,8 @@ class ZhihuActivity : Activity() {
     private fun navigate(url: String) {
         if (url == ZhihuSite.LOGIN) {
             checking?.cancel()
+            if (root.childCount == 4) root.removeViewAt(2)
+            browser.visibility = View.VISIBLE
             loggingIn = true
             status.text = "请在知乎登录"
         }
@@ -124,6 +125,19 @@ class ZhihuActivity : Activity() {
             val result = try { session.account() }
                 catch(e: CancellationException) { throw e }
                 catch(_: Exception) { Account.Unavailable }
+            if (result is Account.SignedIn) {
+                browser.visibility = View.GONE
+                status.text = result.name
+                val panel = LinearLayout(this@ZhihuActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    addView(TextView(context).apply { text = "已登录知乎 · " + result.name; textSize = 19f })
+                    addView(toolbarButton("返回深搜查看推荐") { close(false) })
+                    addView(toolbarButton("管理账号") { accountMenu() })
+                }
+                if (root.childCount == 3) root.addView(panel,2,LinearLayout.LayoutParams(-1,0,1f))
+                return@launch
+            }
             status.text = when (result) {
                 is Account.SignedIn -> result.name
                 Account.SignedOut -> "未登录 · 点此登录"
@@ -131,14 +145,6 @@ class ZhihuActivity : Activity() {
                 Account.Verification -> "请在网页完成验证"
             }
         }
-    }
-    private fun search() {
-        val input = EditText(this).apply { hint = "搜索知乎"; isSingleLine = true }
-        AlertDialog.Builder(this).setTitle("知乎站内搜索").setView(input)
-            .setNegativeButton("取消",null).setPositiveButton("搜索") { _,_ ->
-                val q = input.text.toString().trim()
-                if (q.isNotEmpty()) navigate(ZhihuSite.search(q))
-            }.show()
     }
     private fun accountMenu() {
         AlertDialog.Builder(this).setTitle("知乎账号").setItems(arrayOf("打开官方登录页","重新确认登录状态","退出并清除本机知乎登录")) { _,i ->
@@ -154,6 +160,7 @@ class ZhihuActivity : Activity() {
     private fun close(logout: Boolean) {
         if (closing) return
         closing = true
+        setResult(RESULT_OK)
         checking?.cancel()
         status.text = if (logout) "正在清除…" else "正在保存…"
         browser.stopLoading()

@@ -12,7 +12,7 @@ class BridgeTest {
         val file = java.io.File.createTempFile("missing",".db",dir)
         try {
             val client = ResearchClient(file.path) { search, _, _ ->
-                check(search)
+                check(search.service == Service.SEARCH)
                 JSONObject().put("content","未检索的回答 https://example.org")
             }
             val args = JSONObject("""{"op":"search","question":"为什么","epoch":0}""")
@@ -29,8 +29,8 @@ class BridgeTest {
         val args = JSONObject("""{"op":"search","question":"为什么","epoch":0}""")
         val calls = mutableListOf<Boolean>()
         val client = ResearchClient(file.path) { search, _, _ ->
-            calls.add(search)
-            if (search) JSONObject("""{"content":"检索结果","server_tool_calls":[{"calls":[
+            calls.add(search.service == Service.SEARCH)
+            if (search == Role.SEARCH) JSONObject("""{"content":"检索结果","server_tool_calls":[{"calls":[
                 {"type":"deepseek_web_search","action":{"type":"search"},"status":"completed",
                 "sources":[{"url":"https://example.org"}]}]}]}""")
             else if (calls.size == 2) throw ReaderError("分析超时")
@@ -55,8 +55,8 @@ class BridgeTest {
             {"type":"deepseek_web_search","action":{"type":"search"},"status":"completed","sources":[$source]}
         ]}]}""")
         val client = ResearchClient(file.path) { online, req, _ ->
-            calls.add(online)
-            if (online) {
+            calls.add(online.service == Service.SEARCH)
+            if (online == Role.RESEARCH) {
                 assertEquals("deepseek_web_search",req.getJSONArray("tools").getJSONObject(0).getString("type"))
                 search
             } else {
