@@ -65,7 +65,7 @@ class TabsTest {
                 }
             }
             expect("主页")
-            expect("知乎推荐")
+            expect("新建书页")
             expect("搜索",true)
             expect("联网搜索")
             expect("知乎站内搜索")

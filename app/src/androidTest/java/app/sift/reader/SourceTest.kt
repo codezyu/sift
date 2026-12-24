@@ -7,6 +7,17 @@ import org.junit.Test
 import java.io.File
 
 class SourceTest {
+    @Test fun distinguishDetailLimitAndFullFeedBody() {
+        val target = JSONObject("""{"type":"article","id":34,"title":"文章","excerpt":"摘要","content":"<p>摘要与全文</p>","is_truncated":false}""")
+        fun card() = ZhihuFeed.cards(JSONObject().put("data",org.json.JSONArray().put(target))).single()
+        check(card().supplied != null)
+        target.put("is_truncated",true)
+        check(card().supplied == null)
+        check(ZhihuSite.denial("""{"error":{"message":"请完成验证"}}""") is LoginNeeded)
+        check(ZhihuSite.denial("""{"error":{"message":"无权访问"}}""") is ReaderError)
+        check(ZhihuSite.denial("") is ReaderError)
+    }
+
     @Test fun lazyImagesAndCover() {
         val target = JSONObject("""{"type":"article","title":"图文","id":98,
             "content":"<p>前文</p><img data-original-token='v2-123abc'><p>后文</p><img data-src='//pic2.zhimg.com/large.jpg' src='data:image/png,placeholder'>"}""")

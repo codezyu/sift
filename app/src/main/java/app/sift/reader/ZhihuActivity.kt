@@ -89,7 +89,7 @@ class ZhihuActivity : Activity() {
             try {
                 session.resume()
                 ready = true
-                if (CookieManager.getInstance().getCookie(ZhihuSite.HOME).isNullOrEmpty()) {
+                if (intent.getBooleanExtra("verify",false) || CookieManager.getInstance().getCookie(ZhihuSite.HOME).isNullOrEmpty()) {
                     navigate(ZhihuSite.LOGIN)
                 } else {
                     verify()
@@ -163,7 +163,7 @@ class ZhihuActivity : Activity() {
     private fun close(logout: Boolean) {
         if (closing) return
         closing = true
-        setResult(RESULT_OK)
+        setResult(if (logout) RESULT_CANCELED else RESULT_OK)
         checking?.cancel()
         status.text = if (logout) "正在清除…" else "正在保存…"
         browser.stopLoading()

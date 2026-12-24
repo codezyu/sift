@@ -411,6 +411,7 @@ class ReaderActivity : Activity() {
         var container: LinearLayout? = null
     }
     private var opening: Job? = null
+    private var pendingCard: ZhihuCard? = null
     private var tabScroll: ScrollView? = null
     private val offsets = mutableMapOf<Tab,Int>()
     private fun fetchCards(list:FeedState, term:String = "") {
@@ -427,7 +428,7 @@ class ReaderActivity : Activity() {
                 list.items = withContext(Dispatchers.Default) { ZhihuFeed.cards(response) }
                 list.note = if (list.items.isEmpty()) "暂时没有可阅读的回答或文章" else ""
             } catch (e:CancellationException) { throw e }
-            catch (e:LoginNeeded) { list.note = "请在设置中登录知乎或完成验证。" }
+            catch (e:LoginNeeded) { list.note = e.message.orEmpty()+" 请前往设置 → 知乎账号。" }
             catch (e:ReaderError) { list.note = e.explanation }
             catch (_:Exception) { list.note = "加载失败，请检查网络后重试" }
             finally {
@@ -440,8 +441,8 @@ class ReaderActivity : Activity() {
         val panel = list.container ?: return
         panel.removeAllViews()
         val bar = stack(true)
-        bar.addView(label(if (list === feed) "知乎推荐" else "知乎 · "+list.term,16,clay),
-            LinearLayout.LayoutParams(0,-2,1f))
+        if (list === feed) bar.addView(View(this),LinearLayout.LayoutParams(0,1,1f))
+        else bar.addView(label("搜索结果 · "+list.term,16,clay),LinearLayout.LayoutParams(0,-2,1f))
         if (!list.loading) bar.addView(action("刷新") { fetchCards(list,list.term) })
         panel.addView(bar)
         if (list.note.isNotEmpty()) panel.addView(label(list.note,14,muted).apply { setPadding(0,dp(10),0,dp(12)) })
@@ -469,7 +470,19 @@ class ReaderActivity : Activity() {
             }
             card.addView(middle)
             val read = if (savedIndex(item) >= 0) "  ·  继续阅读" else ""
-            card.addView(label(item.author+"  ·  "+item.kind+"  ·  "+item.votes+" 赞同"+read,13,muted))
+            val byline = stack(true)
+            byline.addView(label(item.author+"  ·  "+item.kind+"  ·  "+item.votes+" 赞同"+read,13,muted).apply {
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            },LinearLayout.LayoutParams(0,-2,1f))
+            byline.addView(label(if (list === feed) "知乎推荐" else "知乎搜索",12,clay).apply {
+                setPadding(dp(8),dp(4),dp(8),dp(4))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = dp(6).toFloat()
+                    setColor(Color.rgb(247,236,224))
+                }
+            })
+            card.addView(byline)
             panel.addView(card,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(12) })
         }
     }
@@ -485,20 +498,41 @@ class ReaderActivity : Activity() {
             .setNegativeButton("取消") { _,_ -> opening?.cancel() }.setCancelable(false).show()
         opening = scope.launch {
             try {
-                val detail = zhihu.fetch(item.detail)
+                val detail = item.supplied ?: zhihu.fetch(item.detail)
                 val data = withContext(Dispatchers.Default) { ZhihuFeed.article(item,detail) }
                 request("import",data)
             } catch (e:CancellationException) { throw e }
-            catch (e:ReaderError) { message(e.explanation) }
-            catch (e:LoginNeeded) { message(e.message.orEmpty()) }
+            catch (e:ReaderError) { detailError(item,e.explanation,false) }
+            catch (e:LoginNeeded) { detailError(item,e.message.orEmpty(),true) }
             catch (_:Exception) { message("正文加载失败，未修改书库") }
             finally { dialog.dismiss() }
         }
     }
 
+    private fun detailError(item:ZhihuCard, explanation:String, verify:Boolean) {
+        AlertDialog.Builder(this).setTitle("未能打开知乎"+item.kind)
+            .setMessage(explanation+"\n\n"+item.title)
+            .setNegativeButton("返回",null)
+            .setPositiveButton("查看原文") { _,_ ->
+                try { startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(item.canonical))) }
+                catch (_:Exception) { message("无法打开来源") }
+            }.apply {
+                if (verify) setNeutralButton("验证后重试") { _,_ ->
+                    pendingCard = item
+                    startActivityForResult(Intent(this@ReaderActivity,ZhihuActivity::class.java)
+                        .putExtra("verify",true),62)
+                }
+            }.show()
+    }
+
     @Deprecated("Activity result")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
+        if (requestCode == 62) {
+            val item = pendingCard
+            pendingCard = null
+            if (resultCode == RESULT_OK && item != null) readZhihu(item)
+        }
         if (requestCode == 61) {
             for (list in listOf(feed,results)) {
                 list.job?.cancel()

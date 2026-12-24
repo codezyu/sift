@@ -36,6 +36,20 @@ class SiftApplication : Application() {
 }
 
 object ZhihuSite {
+    fun denial(body:String):Exception {
+        val error = runCatching { JSONObject(body).optJSONObject("error") }.getOrNull()
+        val text = error?.optString("message").orEmpty()
+        val code = error?.optString("code")?.takeIf { it.matches(Regex("[0-9]{1,10}")) }
+        val status = if (code==null) "403" else "403 · $code"
+        return when {
+            listOf("验证","验证码","异常请求","安全检查").any { text.contains(it) } ->
+                LoginNeeded("知乎要求安全验证（$status）")
+            text.contains("登录") -> LoginNeeded("知乎要求重新确认登录（$status）")
+            listOf("付费","会员","权限","无权","不可见","已删除","被删除").any { text.contains(it) } ->
+                ReaderError("知乎限制了此内容的阅读权限（$status）")
+            else -> ReaderError("知乎拒绝了此次请求（$status），未说明具体原因。")
+        }
+    }
     const val HOME = "https://www.zhihu.com/"
     const val LOGIN = "https://www.zhihu.com/signin"
     const val ME = "https://www.zhihu.com/api/v4/me"
@@ -167,14 +181,22 @@ class ZhihuSession(context: Context) {
                     val updates = conn.headerFields.entries.filter {
                         it.key.equals("Set-Cookie",true)
                     }.flatMap { it.value }
-                    Triple(status,updates,if (status == 200) conn.inputStream.bufferedReader().use { it.readText() } else "")
+                    val body = when(status) {
+                        200 -> conn.inputStream.bufferedReader().use { it.readText() }
+                        403 -> conn.errorStream?.bufferedReader()?.use { reader ->
+                            val buffer = CharArray(8192)
+                            String(buffer,0,reader.read(buffer).coerceAtLeast(0))
+                        }.orEmpty()
+                        else -> ""
+                    }
+                    Triple(status,updates,body)
                 } finally { conn.disconnect() }
             }
             updates.forEach { install(url,it) }
             when (status) {
                 200 -> if (!body.trimStart().startsWith("{")) throw LoginNeeded("请先完成知乎登录或验证。")
                 401, in 300..399 -> throw LoginNeeded("知乎登录已失效，请重新登录。")
-                403 -> throw LoginNeeded("知乎拒绝访问，请确认账号权限或完成验证。")
+                403 -> throw ZhihuSite.denial(body)
                 429 -> throw ReaderError("知乎请求过于频繁，请稍后刷新。")
                 else -> throw ReaderError("知乎暂时无法加载（HTTP $status）")
             }

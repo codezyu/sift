@@ -8,9 +8,12 @@ import org.jsoup.nodes.TextNode
 class LoginNeeded(message:String):Exception(message)
 
 data class ZhihuCard(val type:String,val id:String,val title:String,val author:String,
-                     val excerpt:String,val thumbnail:String?,val question:String,val votes:Int) {
+                     val excerpt:String,val thumbnail:String?,val question:String,val votes:Int,val supplied:JSONObject? = null) {
     val key get() = "zhihu:$type:$id"
     val kind get() = if (type=="answer") "回答" else "文章"
+    val canonical get() = if (type=="article") "https://zhuanlan.zhihu.com/p/$id"
+        else if (question.matches(Regex("[0-9]+"))) ZhihuSite.HOME+"question/$question/answer/$id"
+        else ZhihuSite.HOME+"answer/$id"
     val detail get() = ZhihuSite.HOME+"api/v4/"+type+"s/"+id+"?include=content,excerpt,author,paid_info"
 }
 
@@ -42,6 +45,26 @@ object ZhihuFeed {
         return Jsoup.parseBodyFragment(obj.optString("content")).select("img")
             .firstNotNullOfOrNull { candidates(it).firstOrNull() }
     }
+    private fun restricted(obj:JSONObject):Boolean {
+        val paid = obj.optJSONObject("paid_info")
+        return obj.optBoolean("is_truncated") || obj.optBoolean("is_preview") ||
+            obj.optBoolean("is_partial") || !obj.optBoolean("can_read",true) ||
+            (paid != null && (!paid.optBoolean("has_purchased",true) || !paid.optBoolean("can_read",true)))
+    }
+    private fun suppliedBody(obj:JSONObject):JSONObject? {
+        if (restricted(obj) || obj.isNull("content")) return null
+        val html = obj.optString("content")
+        val plain = clean(html)
+        if (plain.isBlank() || plain.endsWith("…") || plain.endsWith("...") ||
+            plain.endsWith("阅读全文") || plain.endsWith("展开阅读全文")) return null
+        val excerpt = clean(obj.optString("excerpt").ifBlank { obj.optString("excerpt_new") })
+        val explicit = obj.optBoolean("is_full_content") ||
+            (!obj.isNull("is_truncated") && !obj.optBoolean("is_truncated",true))
+        if (!explicit && (excerpt.isBlank() || plain.length <= excerpt.length ||
+            !plain.startsWith(excerpt.trimEnd('…','.',' ').take(20)) ||
+            !html.contains("</p>",true))) return null
+        return JSONObject().put("id",obj.get("id")).put("type",obj.get("type")).put("content",html)
+    }
     fun cards(response:JSONObject):List<ZhihuCard> {
         val list = response.optJSONArray("data") ?: throw ReaderError("知乎未返回内容，请确认账号状态。")
         return (0 until list.length()).mapNotNull { i ->
@@ -56,15 +79,14 @@ object ZhihuFeed {
             ZhihuCard(type,id,title,obj.optJSONObject("author")?.optString("name") ?: "知乎用户",
                 clean(obj.optString("excerpt").ifBlank { obj.optString("excerpt_new") }).take(250),
                 cover(obj) ?: cover(item),
-                q?.optString("id").orEmpty(),obj.optInt("voteup_count"))
+                q?.optString("id").orEmpty(),obj.optInt("voteup_count"),suppliedBody(obj))
         }.distinctBy { it.key }
     }
     fun article(card:ZhihuCard, detail:JSONObject):JSONObject {
         if (detail.optString("id") != card.id || detail.optString("type",card.type).lowercase()!=card.type)
             throw ReaderError("正文与卡片不匹配，请刷新")
         val html = detail.optString("content")
-        if (detail.isNull("content") || html.isBlank() || detail.optBoolean("is_truncated") ||
-            detail.optJSONObject("paid_info")?.optBoolean("has_purchased",true)==false)
+        if (detail.isNull("content") || html.isBlank() || restricted(detail))
             throw ReaderError("未获取到完整正文，请确认阅读权限。")
         val body = Jsoup.parseBodyFragment(html).body()
         body.select("script,style,noscript,iframe").remove()
