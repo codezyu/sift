@@ -7,6 +7,45 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class BridgeTest {
+    @Test fun noSearchMeansNoAnalysisAndNoSave() {
+        val dir = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+        val file = java.io.File.createTempFile("missing",".db",dir)
+        try {
+            val client = ResearchClient(file.path) { search, _, _ ->
+                check(search)
+                JSONObject().put("content","未检索的回答 https://example.org")
+            }
+            val args = JSONObject("""{"op":"search","question":"为什么","epoch":0}""")
+            val failure = runCatching { client.execute(args) {} }.exceptionOrNull()
+            check(failure is ReaderError && failure.explanation.contains("联网搜索结果"))
+            check(!args.optBoolean("retryAnalysis"))
+            assertEquals(0,JSONObject(dispatch(file.path,"""{"op":"read"}""")).getInt("epoch"))
+        } finally { file.delete() }
+    }
+
+    @Test fun retryAnalysisReusesSearchAndCreatesRoot() {
+        val dir = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+        val file = java.io.File.createTempFile("retry",".db",dir)
+        val args = JSONObject("""{"op":"search","question":"为什么","epoch":0}""")
+        val calls = mutableListOf<Boolean>()
+        val client = ResearchClient(file.path) { search, _, _ ->
+            calls.add(search)
+            if (search) JSONObject("""{"content":"检索结果","server_tool_calls":[{"calls":[
+                {"type":"deepseek_web_search","action":{"type":"search"},"status":"completed",
+                "sources":[{"url":"https://example.org"}]}]}]}""")
+            else if (calls.size == 2) throw ReaderError("分析超时")
+            else JSONObject().put("content","完整回答")
+        }
+        try {
+            check(runCatching { client.execute(args) {} }.exceptionOrNull() is ReaderError)
+            check(args.getBoolean("retryAnalysis"))
+            val saved = client.execute(args) {}.getJSONArray("pages").getJSONObject(1)
+            assertEquals("完整回答",saved.getString("original"))
+            check(!saved.has("parent"))
+            assertEquals(listOf(true,false,false),calls)
+        } finally { file.delete() }
+    }
+
     @Test fun searchAnalyzeAdoptUndo() {
         val dir = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
         val file = java.io.File.createTempFile("research",".db",dir)

@@ -70,6 +70,14 @@ class ReaderActivity : Activity() {
 
     private fun request(op: String, args: JSONObject = JSONObject()) {
         if (busy) return
+        if (op == "research" && !keys.enabled) {
+            var root = page
+            while (root.has("parent")) root = pages.getJSONObject(root.getInt("parent"))
+            if (root !== pages.getJSONObject(0) || page.has("evidence")) {
+                providers()
+                return
+            }
+        }
         busy = true
         savePosition()
         args.put("op",op)
@@ -78,15 +86,20 @@ class ReaderActivity : Activity() {
             (op == "adopt" && page.has("evidence"))
         val progress = if (remote) AlertDialog.Builder(this).setTitle("深搜")
             .setMessage("准备资料…").setCancelable(false).setNegativeButton("取消",null).show() else null
+        val cancellable = java.util.concurrent.atomic.AtomicBoolean(true)
+        var cancelled = false
         val task = scope.launch {
             try {
                 val job = coroutineContext.job
                 val result = withContext(Dispatchers.IO) {
                     if (remote) client.execute(args) { stage ->
                         job.ensureActive()
+                        if (stage == Phase.COMMIT && !cancellable.compareAndSet(true,false)) {
+                            throw CancellationException("已取消")
+                        }
                         runOnUiThread {
-                            progress?.setMessage(stage)
-                            if (stage == "保存书页…") progress?.getButton(AlertDialog.BUTTON_NEGATIVE)?.isEnabled = false
+                            progress?.setMessage(stage.label)
+                            if (stage == Phase.COMMIT) progress?.getButton(AlertDialog.BUTTON_NEGATIVE)?.isEnabled = false
                         }
                     } else JSONObject(dispatch(filesDir.resolve("reading-demo.db").path,args.toString()))
                 }
@@ -100,7 +113,7 @@ class ReaderActivity : Activity() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ReaderError) {
-                val cached = args.has("searchMessage") && !args.has("analysis")
+                val cached = args.optBoolean("retryAnalysis")
                 AlertDialog.Builder(this@ReaderActivity).setTitle("没有修改原文")
                     .setMessage(e.explanation).setNegativeButton("关闭",null)
                     .setNeutralButton("配置渠道") { _,_ -> providers() }
@@ -109,10 +122,13 @@ class ReaderActivity : Activity() {
                     }.show()
             } catch (e: Exception) {
                 message("暂时无法打开书页，请重试")
-            } finally { progress?.dismiss(); busy = false }
+            } finally { progress?.dismiss(); if (!cancelled) busy = false }
         }
         progress?.getButton(AlertDialog.BUTTON_NEGATIVE)?.setOnClickListener {
+            if (!cancellable.compareAndSet(true,false)) return@setOnClickListener
+            cancelled = true
             task.cancel()
+            busy = false
             progress.dismiss()
             message("已停止后续步骤，已发出的请求可能计费")
         }
@@ -166,7 +182,7 @@ class ReaderActivity : Activity() {
             depth++
         }
         content.addView(label(if (original) "原始版本   /   只读" else
-            if (page.has("evidence")) "联网研究   /   DeepSeek · 第 $depth 层" else
+            if (page.has("evidence")) (if (child) "联网研究   /   DeepSeek · 第 $depth 层" else "联网搜索   /   DeepSeek") else
             if (child) "离线研究样例   /   第 $depth 层" else
             if (id == 0) "深搜   /   离线示例" else "我的书页",13,clay))
         content.addView(label(page.getString("title"),29).apply {

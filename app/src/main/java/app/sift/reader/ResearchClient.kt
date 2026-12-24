@@ -95,13 +95,19 @@ class ModelTransport(private val keys: ApiKeys) {
     }
 }
 
-// No SQL transaction spans a network call. A cancelled coroutine never reaches commit.
+enum class Phase(val label: String) {
+    SEARCH("正在联网检索来源…"), ANALYZE("正在核对来源并撰写研究页…"),
+    MERGE("正在融合已采纳的内容…"), COMMIT("保存书页…")
+}
+
+// No SQL transaction spans a network call.
 class ResearchClient(
     private val path: String,
     private val post: (Boolean, JSONObject, String) -> JSONObject
 ) {
-    fun execute(args: JSONObject, checkpoint: (String)->Unit): JSONObject {
-        val session = "sift-" + args.optLong("epoch")
+    fun execute(args: JSONObject, checkpoint: (Phase)->Unit): JSONObject {
+        val session = args.optString("session").ifBlank { java.util.UUID.randomUUID().toString() }
+        args.put("session",session)
         fun callCore(): JSONObject {
             val result = JSONObject(dispatch(path,args.toString()))
             if (result.has("error")) throw ReaderError(result.getString("error"))
@@ -110,13 +116,15 @@ class ResearchClient(
         val merge = args.getString("op") == "adopt"
         args.put("online",true).put("plan",true)
         if (!merge && !args.has("searchMessage")) {
-            checkpoint("正在联网检索来源…")
+            checkpoint(Phase.SEARCH)
             args.put("searchMessage",post(true,callCore(),session))
         }
-        checkpoint(if (merge) "正在融合已采纳的内容…" else "正在核对来源并撰写研究页…")
+        checkpoint(if (merge) Phase.MERGE else Phase.ANALYZE)
         val draft = callCore()
+        args.put("retryAnalysis",!merge)
         args.put("analysis",post(false,draft,session))
-        checkpoint("保存书页…")
+        args.remove("retryAnalysis")
+        checkpoint(Phase.COMMIT)
         args.remove("plan")
         return callCore()
     }
