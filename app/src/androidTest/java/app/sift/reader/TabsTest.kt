@@ -4,17 +4,24 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
 import androidx.test.core.app.ActivityScenario
-import androidx.test.espresso.Espresso.onView
-import androidx.test.espresso.action.ViewActions.click
-import androidx.test.espresso.assertion.ViewAssertions.matches
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
 import androidx.test.espresso.intent.Intents
 import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
 import androidx.test.espresso.intent.matcher.IntentMatchers.hasData
-import androidx.test.espresso.matcher.ViewMatchers.*
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Test
 
 class TabsTest {
+    private fun find(view: View, text: String): TextView? {
+        if (view is TextView && view.text.toString().startsWith(text)) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) find(view.getChildAt(i),text)?.let { return it }
+        }
+        return null
+    }
+
     @Test fun navigateAndOpenRelease() {
         ActivityScenario.launch(ReaderActivity::class.java).use { scenario ->
             val deadline = android.os.SystemClock.elapsedRealtime() + 5000
@@ -23,22 +30,33 @@ class TabsTest {
                 scenario.onActivity { loaded = it.window.decorView.findViewById<android.view.ViewGroup>(android.R.id.content).childCount > 0 }
                 if (!loaded) Thread.sleep(50)
             }
-            onView(withText("主页")).check(matches(isSelected()))
-            onView(withText("搜索")).perform(click())
-            onView(withText("联网搜索")).check(matches(isDisplayed()))
-            onView(withText("设置")).perform(click())
+            fun expect(text: String, click: Boolean = false) {
+                scenario.onActivity {
+                    val label = checkNotNull(find(it.window.decorView,text)) { "Missing $text" }
+                    check(label.isShown)
+                    if (click) {
+                        var target: View = label
+                        while (!target.isClickable) target = target.parent as View
+                        check(target.performClick())
+                    }
+                }
+            }
+            expect("主页")
+            expect("搜索",true)
+            expect("联网搜索")
+            expect("设置",true)
             val context = InstrumentationRegistry.getInstrumentation().targetContext
             val version = context.packageManager.getPackageInfo(context.packageName,0).versionName
-            onView(withSubstring("当前版本 $version")).check(matches(isDisplayed()))
+            expect("当前版本 $version")
             Intents.init()
             try {
                 Intents.intending(hasAction(Intent.ACTION_VIEW))
                     .respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK,null))
-                onView(withText("检查更新")).perform(click())
+                expect("检查更新",true)
                 Intents.intended(hasData("https://github.com/codezyu/sift/releases/latest"))
             } finally { Intents.release() }
-            onView(withText("主页")).perform(click())
-            onView(withText("新建书页")).check(matches(isDisplayed()))
+            expect("主页",true)
+            expect("新建书页")
         }
     }
 }

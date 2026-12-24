@@ -31,8 +31,17 @@ for _ in {1..60}; do
 done
 timeout 180 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 3; done'
 adb shell input keyevent 82
+adb shell wm dismiss-keyguard
+adb shell settings put global window_animation_scale 0
+adb shell settings put global transition_animation_scale 0
+adb shell settings put global animator_duration_scale 0
 timeout 45 adb install -r -t Sift-debug.apk
 timeout 45 adb install -r -t app-debug-androidTest.apk
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell wm dismiss-keyguard
+adb shell input keyevent KEYCODE_BACK
+adb shell input keyevent KEYCODE_HOME
+adb shell dumpsys window | grep mCurrentFocus > diagnostics/focus.txt || true
 timeout 60 adb shell am instrument -w app.sift.reader.test/androidx.test.runner.AndroidJUnitRunner | tee diagnostics/bridge.txt
 grep -E '^OK \([1-9][0-9]* tests?\)' diagnostics/bridge.txt
 for phase in write restore empty; do
