@@ -188,6 +188,18 @@ fn run(db: &mut Connection, req: &Value) -> Result<Value> {
         None => initial()
     };
     let migrated = migrate(&mut state);
+    // A preview participates in planning without being persisted. Only the
+    // successful commit stores the source and first child in one transaction.
+    if !req["preview"].is_null() {
+        if req["op"] != "research" && req["op"] != "summary" {
+            return Err("当前操作不支持临时阅读".into());
+        }
+        let mut import = req["preview"].clone();
+        import["op"] = json!("import");
+        import["epoch"] = req["epoch"].clone();
+        apply(&mut state,&import)?;
+        state["epoch"] = req["epoch"].clone();
+    }
     if req["plan"] == true { return research::plan(&state,req); }
     apply(&mut state,req)?;
     if migrated || req["op"] != "read" {
@@ -213,6 +225,22 @@ mod tests {
     fn utf16_boundaries() {
         assert_eq!(offset("书📖页",3).unwrap(),7);
         assert!(offset("书📖页",2).is_err());
+    }
+
+    #[test]
+    fn preview_only_persists_with_successful_child() {
+        let mut db=Connection::open_in_memory().unwrap();
+        let mut req=json!({"op":"summary","whole":true,"epoch":0,"plan":true,
+            "preview":{"origin":{"key":"zhihu:answer:123"},"title":"标题","text":"原始文字"}});
+        assert!(run(&mut db,&req).unwrap()["messages"].is_array());
+        req["plan"]=json!(false);
+        assert!(run(&mut db,&req).is_err());
+        assert_eq!(run(&mut db,&json!({"op":"read"})).unwrap()["pages"],json!([]));
+        req["analysis"]=json!({"content":"文章要点"});
+        let result=run(&mut db,&req).unwrap();
+        assert_eq!(result["pages"][1]["parent"],0);
+        assert_eq!(result["pages"][0]["original"],"原始文字");
+        assert_eq!(result["epoch"],1);
     }
 
     #[test]

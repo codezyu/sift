@@ -30,8 +30,9 @@ class ReaderActivity : Activity() {
     private var state = JSONObject()
     private val pages get() = state.getJSONArray("pages")
     private val id get() = state.getInt("current")
-    private val page get() = pages.getJSONObject(id)
-    private val version get() = page.getJSONArray("versions").getJSONObject(page.getInt("head"))
+    private var preview: JSONObject? = null
+    private val page get() = preview ?: pages.getJSONObject(id)
+    private val version get() = preview ?: page.getJSONArray("versions").getJSONObject(page.getInt("head"))
     private var original = false
     private var scroll: ScrollView? = null
     private enum class Tab(val title: String, val icon: Int) {
@@ -67,6 +68,7 @@ class ReaderActivity : Activity() {
     }
     private fun rule() = View(this).apply { setBackgroundColor(Color.rgb(225,219,207)) }
     private fun savePosition() {
+        if (preview != null) return
         scroll?.let { positions.edit().putInt(positionKey,it.scrollY).apply() }
     }
 
@@ -81,7 +83,7 @@ class ReaderActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("original",original)
         outState.putInt("tab",tab.ordinal)
-        outState.putBoolean("reading",reading)
+        outState.putBoolean("reading",reading && preview == null)
         outState.putString("query",query)
         super.onSaveInstanceState(outState)
     }
@@ -90,6 +92,7 @@ class ReaderActivity : Activity() {
 
     private fun request(op: String, args: JSONObject = JSONObject()) {
         if (busy) return
+        if (op == "research" || op == "summary") preview?.let { args.put("preview",it) }
         val remote = op in setOf("search","research","adopt","summary")
         if (remote) {
             val search = op == "search" || op == "research"
@@ -128,12 +131,18 @@ class ReaderActivity : Activity() {
                 if (result.has("error")) {
                     message(result.getString("error"))
                 } else {
+                    val savedY = if (op == "import") scroll?.scrollY else null
                     state = result
+                    if (op != "read") preview = null
                     if (op != "read") {
                         original = false
                         reading = true
                     }
                     if (pages.length() == 0) reading = false
+                    if (savedY != null) {
+                        positions.edit().putInt("book:$id:false",savedY).apply()
+                        message("已加入书库")
+                    }
                     render(op == "adopt")
                 }
             } catch (e: CancellationException) {
@@ -201,8 +210,12 @@ class ReaderActivity : Activity() {
             gravity = Gravity.CENTER
             typeface = Typeface.create("serif",Typeface.ITALIC)
         }, LinearLayout.LayoutParams(0,-2,1f))
-        bar.addView(action("书库") { library() })
-        bar.addView(action("更多") { menu() })
+        if (preview != null) {
+            bar.addView(action("加入书库") { preview?.let { request("import",JSONObject(it.toString())) } })
+        } else {
+            bar.addView(action("书库") { library() })
+            bar.addView(action("更多") { menu() })
+        }
         root.addView(bar)
         root.addView(rule(),-1,1)
 
@@ -265,7 +278,7 @@ class ReaderActivity : Activity() {
         if (source != null && !original) {
             content.addView(action("查看采纳来源  ↗") { open(source.getInt("page")) })
         }
-        content.addView(label(if (original) "原始版本保留在设备上" else
+        content.addView(label(if (preview != null) "临时阅读 · 加入书库或首次探索成功后保存。" else if (original) "原始版本保留在设备上" else
             "长按文字进行联网深搜。采纳后才会改写上页，可随时撤销。",14,muted).apply {
             setPadding(0,dp(24),0,0)
         })
@@ -273,7 +286,7 @@ class ReaderActivity : Activity() {
         reader.addView(content)
         root.addView(reader,LinearLayout.LayoutParams(-1,0,1f))
         scroll = reader
-        positionKey = if (page.has("positionId")) "${page.getInt("positionId")}:$original" else "book:$id:$original"
+        positionKey = if (preview != null) "" else if (page.has("positionId")) "${page.getInt("positionId")}:$original" else "book:$id:$original"
         val saved = positions.getInt(positionKey,0)
         root.addView(rule(),-1,1)
         val foot = stack(true).apply { gravity = Gravity.CENTER }
@@ -283,7 +296,10 @@ class ReaderActivity : Activity() {
             foot.addView(action("全文提问") { ask(JSONObject().put("whole",true)) })
             if (child) foot.addView(action("整篇采纳") { request("adopt",JSONObject().put("whole",true)) })
             if (!version.isNull("previous")) foot.addView(action("撤销") { request("undo") })
-            foot.addView(action("编辑") { edit(false) })
+            if (preview == null) foot.addView(action("编辑") { edit(false) })
+            else foot.addView(action("生成摘要") {
+                request("summary",JSONObject().put("whole",true).put("question","文章摘要"))
+            })
         }
         root.addView(foot)
         val selectionBar = stack(true).apply { visibility = View.GONE }
@@ -500,7 +516,11 @@ class ReaderActivity : Activity() {
             try {
                 val detail = item.supplied ?: zhihu.fetch(item.detail)
                 val data = withContext(Dispatchers.Default) { ZhihuFeed.article(item,detail) }
-                request("import",data)
+                tabScroll?.let { offsets[tab] = it.scrollY }
+                preview = data
+                original = false
+                reading = true
+                render()
             } catch (e:CancellationException) { throw e }
             catch (e:ReaderError) { detailError(item,e.explanation,false) }
             catch (e:LoginNeeded) { detailError(item,e.message.orEmpty(),true) }
@@ -590,6 +610,7 @@ class ReaderActivity : Activity() {
         scroll = null
         original = false
         reading = false
+        preview = null
         tabScroll?.let { offsets[tab] = it.scrollY }; tabScroll = null
         tab = next
         getSystemService(android.view.inputmethod.InputMethodManager::class.java)
