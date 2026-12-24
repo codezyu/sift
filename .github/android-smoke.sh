@@ -51,9 +51,18 @@ for phase in write restore empty; do
 done
 adb shell am start -W -n app.sift.reader/.ReaderActivity
 sleep 4
+for attempt in 1 2 3; do
+    adb shell uiautomator dump /sdcard/sift.xml
+    adb pull /sdcard/sift.xml diagnostics/reader.xml
+    # A slow emulator boot sometimes leaves a launcher ANR covering Sift.
+    # Only dismiss that specific system dialog, never an app failure.
+    if ! grep -q 'Quickstep isn.t responding' diagnostics/reader.xml; then break; fi
+    cp diagnostics/reader.xml "diagnostics/launcher-$attempt.xml"
+    adb shell input keyevent KEYCODE_BACK
+    adb shell am start -W -n app.sift.reader/.ReaderActivity
+    sleep 3
+done
 adb exec-out screencap -p > diagnostics/reader.png
-adb shell uiautomator dump /sdcard/sift.xml
-adb pull /sdcard/sift.xml diagnostics/reader.xml
 for tab in 主页 搜索 设置; do
     grep -q "text=\"$tab\"" diagnostics/reader.xml
 done
