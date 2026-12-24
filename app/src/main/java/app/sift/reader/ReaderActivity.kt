@@ -342,7 +342,7 @@ class ReaderActivity : Activity() {
         }
     }
 
-    private fun selectionMenu(view: TextView, child: Boolean, normal: View, bar: LinearLayout) =
+    internal fun selectionMenu(view: TextView, child: Boolean, normal: View, bar: LinearLayout) =
         object : ActionMode.Callback {
             private fun filter(menu: Menu) {
                 menu.clear()

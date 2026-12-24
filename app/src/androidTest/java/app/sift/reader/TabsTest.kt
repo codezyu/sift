@@ -13,6 +13,30 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Test
 
 class TabsTest {
+    @Test fun selectionKeepsSiftActions() {
+        ActivityScenario.launch(ReaderActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                val text = TextView(activity).apply {
+                    setTextIsSelectable(true)
+                    setText("可选正文",TextView.BufferType.SPANNABLE)
+                }
+                val normal = View(activity)
+                val bar = android.widget.LinearLayout(activity)
+                val callback = activity.selectionMenu(text,true,normal,bar)
+                val mode = checkNotNull(activity.startActionMode(callback,android.view.ActionMode.TYPE_FLOATING))
+                val menu = mode.menu
+                menu.add("外部应用").intent = Intent(Intent.ACTION_PROCESS_TEXT)
+                callback.onPrepareActionMode(mode,menu)
+                check(menu.size()==1 && menu.getItem(0).itemId==android.R.id.selectAll)
+                check((0 until bar.childCount).map { (bar.getChildAt(it) as TextView).text.toString() } ==
+                    listOf("深搜","补充问题","采纳选中","复制"))
+                check(normal.visibility==View.GONE)
+                mode.finish()
+                check(normal.visibility==View.VISIBLE && bar.visibility==View.GONE)
+            }
+        }
+    }
+
     private fun find(view: View, text: String): TextView? {
         if (view is TextView && view.text.toString().startsWith(text)) return view
         if (view is ViewGroup) {
