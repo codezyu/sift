@@ -45,7 +45,7 @@ object ZhihuSite {
             (host == "zhihu.com" || host.endsWith(".zhihu.com")) &&
             uri.encodedAuthority == host + if (uri.port == 443) ":443" else ""
     }
-    fun search(query: String): String = Uri.parse(HOME+"api/v4/search_v3?t=general&offset=0&limit=20&search_source=Normal").buildUpon()
+    fun search(query: String): String = Uri.parse(HOME+"api/v4/search_v3?gk_version=gz-gaokao&t=general&correction=1&offset=0&limit=20&search_source=Normal").buildUpon()
         .appendQueryParameter("q",query).build().toString()
 }
 

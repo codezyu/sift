@@ -92,7 +92,6 @@ class ZhihuActivity : Activity() {
                 if (CookieManager.getInstance().getCookie(ZhihuSite.HOME).isNullOrEmpty()) {
                     navigate(ZhihuSite.LOGIN)
                 } else {
-                    navigate(ZhihuSite.LOGIN)
                     verify()
                 }
             } catch (e: CancellationException) {
@@ -137,6 +136,10 @@ class ZhihuActivity : Activity() {
                 }
                 if (root.childCount == 3) root.addView(panel,2,LinearLayout.LayoutParams(-1,0,1f))
                 return@launch
+            }
+            if (browser.url.isNullOrBlank()) {
+                browser.loadUrl(ZhihuSite.LOGIN)
+                loggingIn = true
             }
             status.text = when (result) {
                 is Account.SignedIn -> result.name

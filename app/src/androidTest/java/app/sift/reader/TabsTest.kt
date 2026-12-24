@@ -42,9 +42,18 @@ class TabsTest {
                 }
             }
             expect("主页")
+            expect("知乎推荐")
             expect("搜索",true)
             expect("联网搜索")
+            expect("知乎站内搜索")
+            scenario.onActivity {
+                check(find(it.window.decorView,"配置联网与模型") == null)
+                check(find(it.window.decorView,"添加密钥") == null)
+            }
             expect("设置",true)
+            expect("DeepSeek · 联网搜索")
+            expect("OpenCode Go · 内容分析")
+            expect("知乎账号")
             val context = InstrumentationRegistry.getInstrumentation().targetContext
             val version = context.packageManager.getPackageInfo(context.packageName,0).versionName
             expect("当前版本 $version")
