@@ -1,6 +1,11 @@
 package app.sift.reader
 
 import coil.load
+import coil.imageLoader
+import coil.request.ImageRequest
+import coil.request.SuccessResult
+import android.text.Spannable
+import android.text.style.ImageSpan
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
@@ -246,18 +251,12 @@ class ReaderActivity : Activity() {
             setLineSpacing(0f,1.64f)
             setTextIsSelectable(true)
             highlightColor = Color.rgb(240,211,180)
-            if (!original) customSelectionActionModeCallback = selectionMenu(this,child)
+            textClassifier = android.view.textclassifier.TextClassifier.NO_OP
         }
         content.addView(article)
-        page.optJSONObject("origin")?.optJSONArray("images")?.let { images ->
-            for (i in 0 until images.length()) {
-                content.addView(label("图 "+(i+1),13,muted))
-                content.addView(ImageView(this).apply {
-                    adjustViewBounds = true
-                    load(images.getString(i)) { size(1080,1600) }
-                },LinearLayout.LayoutParams(-1,-2))
-            }
-        }
+        val retry = action("图片加载失败 · 点此重试") {}
+        retry.visibility = View.GONE
+        content.addView(retry)
         if (page.has("evidence")) {
             val notes = page.getJSONObject("evidence")
             val refs = notes.getJSONArray("sources")
@@ -287,40 +286,112 @@ class ReaderActivity : Activity() {
             foot.addView(action("编辑") { edit(false) })
         }
         root.addView(foot)
+        val selectionBar = stack(true).apply { visibility = View.GONE }
+        root.addView(selectionBar)
+        article.customSelectionActionModeCallback = selectionMenu(article,child,foot,selectionBar)
         setContentView(root)
+        page.optJSONObject("origin")?.let { sourceInfo ->
+            article.post { renderImages(article,sourceInfo,retry) }
+        }
         reader.post {
             val layout = article.layout
             if (highlight && source != null && layout != null) {
                 val line = layout.getLineForOffset(source.getInt("start"))
                 reader.scrollTo(0,article.top + layout.getLineTop(line) - dp(90))
-                article.postDelayed({ article.text = text.toString() },6500)
+                article.postDelayed({
+                    val live = article.text as? Spannable ?: return@postDelayed
+                    live.getSpans(0,live.length,BackgroundColorSpan::class.java).forEach { live.removeSpan(it) }
+                },6500)
             } else reader.scrollTo(0,saved)
         }
     }
 
-    private fun selectionMenu(view: TextView, child: Boolean) = object : ActionMode.Callback {
-        override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-            menu.add(0,101,0,"深搜")
-            menu.add(0,102,1,"补充问题")
-            if (child) menu.add(0,103,2,"采纳选中")
-            return true
-        }
-        override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
-        override fun onDestroyActionMode(mode: ActionMode) {}
-        override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-            if (item.itemId !in 101..103) return false
-            val a = view.selectionStart
-            val b = view.selectionEnd
-            val range = JSONObject().put("start",minOf(a,b)).put("end",maxOf(a,b))
-            mode.finish()
-            when (item.itemId) {
-                101 -> request("research",range)
-                102 -> ask(range)
-                103 -> request("adopt",range)
+    private fun renderImages(view: TextView, origin: JSONObject, retry: TextView) {
+        val images = origin.optJSONArray("images") ?: return
+        val spans = view.text as? Spannable ?: return
+        val width = view.width - view.totalPaddingLeft - view.totalPaddingRight
+        if (width <= 0) return
+        retry.visibility = View.GONE
+        retry.setOnClickListener { renderImages(view,origin,retry) }
+        val plain = spans.toString()
+        scope.launch {
+            for (i in 0 until images.length()) {
+                if (!view.isAttachedToWindow) break
+                val marker = "〔图 "+(i+1)+"〕"
+                val start = plain.indexOf(marker)
+                if (start < 0 || spans.getSpans(start,start+marker.length,ImageSpan::class.java).isNotEmpty()) continue
+                val urls = mutableListOf(images.optString(i))
+                val extras = origin.optJSONArray("alternatives")?.optJSONArray(i)
+                if (extras != null) for (n in 0 until extras.length()) urls.add(extras.optString(n))
+                var success = false
+                for (url in urls.mapNotNull(ZhihuFeed::image).distinct()) {
+                    val request = ImageRequest.Builder(this@ReaderActivity).data(url)
+                        .addHeader("Referer",ZhihuSite.HOME).size(width,1600).build()
+                    val result = imageLoader.execute(request) as? SuccessResult ?: continue
+                    if (!view.isAttachedToWindow) return@launch
+                    val drawable = result.drawable.mutate()
+                    val w = drawable.intrinsicWidth.coerceIn(1,width)
+                    val h = (drawable.intrinsicHeight.toFloat() * w / drawable.intrinsicWidth.coerceAtLeast(1)).toInt().coerceIn(1,dp(1400))
+                    drawable.setBounds(0,0,w,h)
+                    spans.setSpan(ImageSpan(drawable),start,start+marker.length,Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    success = true
+                    break
+                }
+                if (!success) retry.visibility = View.VISIBLE
             }
-            return true
         }
     }
+
+    private fun selectionMenu(view: TextView, child: Boolean, normal: View, bar: LinearLayout) =
+        object : ActionMode.Callback {
+            private fun filter(menu: Menu) {
+                menu.clear()
+                menu.add(0,android.R.id.selectAll,0,"全选")
+            }
+            override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                filter(menu)
+                bar.removeAllViews()
+                fun button(name: String, perform: (JSONObject)->Unit) {
+                    val control = action(name) {
+                        val a = minOf(view.selectionStart,view.selectionEnd)
+                        val b = maxOf(view.selectionStart,view.selectionEnd)
+                        if (a < 0 || b <= a) return@action
+                        val range = JSONObject().put("start",a).put("end",b)
+                        mode.finish()
+                        perform(range)
+                    }
+                    control.setPadding(dp(2),0,dp(2),0)
+                    bar.addView(control,LinearLayout.LayoutParams(0,-2,1f))
+                }
+                if (!original) {
+                    button("深搜") { request("research",it) }
+                    button("补充问题") { ask(it) }
+                    if (child) button("采纳选中") { request("adopt",it) }
+                }
+                button("复制") {
+                    val clip = view.text.toString().substring(it.getInt("start"),it.getInt("end"))
+                    getSystemService(android.content.ClipboardManager::class.java)
+                        .setPrimaryClip(android.content.ClipData.newPlainText("Sift",clip))
+                }
+                normal.visibility = View.GONE
+                bar.visibility = View.VISIBLE
+                return true
+            }
+            override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
+                if (menu.size()==1 && menu.getItem(0).itemId==android.R.id.selectAll) return false
+                filter(menu)
+                return true
+            }
+            override fun onDestroyActionMode(mode: ActionMode) {
+                bar.visibility = View.GONE
+                bar.removeAllViews()
+                normal.visibility = View.VISIBLE
+            }
+            override fun onActionItemClicked(mode: ActionMode,item:MenuItem): Boolean {
+                if (item.itemId != android.R.id.selectAll) return false
+                return view.onTextContextMenuItem(android.R.id.selectAll)
+            }
+        }
 
     private fun ask(range: JSONObject) {
         input("想进一步了解什么？","", "联网深搜") {
@@ -393,7 +464,7 @@ class ReaderActivity : Activity() {
                 setLineSpacing(0f,1.25f)
             },LinearLayout.LayoutParams(0,-2,1f))
             item.thumbnail?.let { url ->
-                val pic = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; load(url) }
+                val pic = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; load(url) { addHeader("Referer",ZhihuSite.HOME); error(android.R.drawable.ic_menu_gallery) } }
                 middle.addView(pic,LinearLayout.LayoutParams(dp(84),dp(68)).apply { leftMargin=dp(10) })
             }
             card.addView(middle)

@@ -17,10 +17,30 @@ data class ZhihuCard(val type:String,val id:String,val title:String,val author:S
 object ZhihuFeed {
     const val RECOMMEND = "https://www.zhihu.com/api/v3/feed/topstory/recommend?desktop=true&limit=12"
     private fun clean(s:String) = Jsoup.parseBodyFragment(s).text()
-    private fun image(s:String):String? {
-        val url = if (s.startsWith("//")) "https:$s" else s
+    fun image(raw:String):String? {
+        val s = raw.trim()
+        val url = when {
+            s.startsWith("//") -> "https:$s"
+            s.startsWith("http://") -> "https://"+s.removePrefix("http://")
+            s.matches(Regex("v2-[a-zA-Z0-9_.-]+")) -> "https://pic1.zhimg.com/$s"
+            else -> s
+        }
         val uri = Uri.parse(url)
-        return url.takeIf { uri.scheme=="https" && uri.host?.endsWith(".zhimg.com")==true && uri.userInfo==null }
+        val host = uri.host ?: return null
+        return url.takeIf { uri.scheme=="https" && host.endsWith(".zhimg.com") &&
+            uri.encodedAuthority==host && host.matches(Regex("[a-zA-Z0-9.-]+")) }
+    }
+    private fun candidates(img:org.jsoup.nodes.Element):List<String> =
+        listOf("data-actualsrc","data-original","data-src","data-default-watermark-src",
+            "src","data-original-token","data-thumbnail").mapNotNull { image(img.attr(it)) }.distinct()
+
+    private fun cover(obj:JSONObject):String? {
+        for (field in listOf("thumbnail","image_url","thumbnail_url","title_image","cover","image")) {
+            val nested = obj.optJSONObject(field)
+            image(nested?.optString("url") ?: obj.optString(field))?.let { return it }
+        }
+        return Jsoup.parseBodyFragment(obj.optString("content")).select("img")
+            .firstNotNullOfOrNull { candidates(it).firstOrNull() }
     }
     fun cards(response:JSONObject):List<ZhihuCard> {
         val list = response.optJSONArray("data") ?: throw ReaderError("知乎未返回内容，请确认账号状态。")
@@ -35,7 +55,7 @@ object ZhihuFeed {
             if (title.isBlank()) return@mapNotNull null
             ZhihuCard(type,id,title,obj.optJSONObject("author")?.optString("name") ?: "知乎用户",
                 clean(obj.optString("excerpt").ifBlank { obj.optString("excerpt_new") }).take(250),
-                image(obj.optString("thumbnail")) ?: image(obj.optString("image_url")),
+                cover(obj) ?: cover(item),
                 q?.optString("id").orEmpty(),obj.optInt("voteup_count"))
         }.distinctBy { it.key }
     }
@@ -49,10 +69,13 @@ object ZhihuFeed {
         val body = Jsoup.parseBodyFragment(html).body()
         body.select("script,style,noscript,iframe").remove()
         val images = JSONArray()
+        val alternatives = JSONArray()
         for (img in body.select("img")) {
-            val src = listOf("data-original","data-actualsrc","src").firstNotNullOfOrNull { image(img.attr(it)) }
+            val urls = candidates(img)
+            val src = urls.firstOrNull()
             if (src != null) {
                 images.put(src)
+                alternatives.put(JSONArray(urls.drop(1)))
                 img.replaceWith(TextNode("\n\n〔图 "+images.length()+"〕\n\n"))
             } else img.remove()
         }
@@ -65,6 +88,7 @@ object ZhihuFeed {
             else if (q.matches(Regex("[0-9]+"))) ZhihuSite.HOME+"question/$q/answer/"+card.id
             else ZhihuSite.HOME+"answer/"+card.id
         val origin = JSONObject().put("key",card.key).put("url",url).put("images",images)
+            .put("alternatives",alternatives)
             .put("author",card.author).put("kind",card.kind)
         return JSONObject().put("title",card.title).put("text",text).put("origin",origin)
     }

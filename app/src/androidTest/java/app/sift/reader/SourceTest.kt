@@ -7,6 +7,17 @@ import org.junit.Test
 import java.io.File
 
 class SourceTest {
+    @Test fun lazyImagesAndCover() {
+        val target = JSONObject("""{"type":"article","title":"图文","id":98,
+            "content":"<p>前文</p><img data-original-token='v2-123abc'><p>后文</p><img data-src='//pic2.zhimg.com/large.jpg' src='data:image/png,placeholder'>"}""")
+        val card = ZhihuFeed.cards(JSONObject().put("data",org.json.JSONArray().put(target))).single()
+        check(card.thumbnail == "https://pic1.zhimg.com/v2-123abc")
+        val result = ZhihuFeed.article(card,target)
+        val text = result.getString("text")
+        check(text.indexOf("〔图 1〕") in 1 until text.indexOf("后文"))
+        check(result.getJSONObject("origin").getJSONArray("images").getString(1)=="https://pic2.zhimg.com/large.jpg")
+        check(ZhihuFeed.image("https://pic.zhimg.com.example.org/image")==null)
+    }
     @Test fun routingAndLegacy() {
         val data = JSONObject().put("search","old").put("analysis","go")
         val search = KeyPool(data,Service.SEARCH)
