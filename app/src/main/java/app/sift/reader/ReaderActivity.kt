@@ -363,7 +363,7 @@ class ReaderActivity : Activity() {
             .setPositiveButton(confirm) { _,_ -> done(field.text.toString()) }.show()
     }
     private fun menu() {
-        AlertDialog.Builder(this).setItems(arrayOf("新建书页","查看原始版本","版本历史","书库与探索树","联网与模型")) { _,i ->
+        AlertDialog.Builder(this).setItems(arrayOf("新建书页","查看原始版本","版本历史","书库与探索树","联网与模型","知乎 · 登录与阅读")) { _,i ->
             when (i) {
                 0 -> edit(true)
                 1 -> { savePosition(); original = true; render() }
@@ -376,6 +376,7 @@ class ReaderActivity : Activity() {
                     }.show()
                 }
                 4 -> providers()
+                5 -> startActivity(android.content.Intent(this,ZhihuActivity::class.java))
                 else -> library()
             }
         }.show()

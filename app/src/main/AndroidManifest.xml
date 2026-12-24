@@ -1,6 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
-    <application android:label="深搜" android:theme="@style/Paper" android:allowBackup="false">
+    <application android:name=".SiftApplication" android:label="深搜" android:theme="@style/Paper" android:allowBackup="false" android:usesCleartextTraffic="false">
+        <activity android:name=".ZhihuActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".ReaderActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
