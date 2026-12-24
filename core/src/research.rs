@@ -66,7 +66,8 @@ fn paragraph<'a>(parent:&'a Value, child:&Value) -> Result<(usize,usize,&'a str)
 pub(super) fn plan(state:&Value, req:&Value) -> Result<Value> {
     if req["epoch"] != state["epoch"] { return Err("文章已变更，请重新打开".into()); }
     let pages = &state["pages"];
-    let p = &pages[state["current"].as_u64().unwrap() as usize];
+    let p = &pages[state["current"].as_u64().unwrap_or(0) as usize];
+    if req["op"] != "search" && p.is_null() { return Err("请先打开书页".into()); }
     let question = req["question"].as_str().unwrap_or("").trim();
     if req["op"] == "adopt" {
         let parent = &pages[p["parent"].as_u64().ok_or("没有上页")? as usize];

@@ -39,7 +39,7 @@ class BridgeTest {
         try {
             check(runCatching { client.execute(args) {} }.exceptionOrNull() is ReaderError)
             check(args.getBoolean("retryAnalysis"))
-            val saved = client.execute(args) {}.getJSONArray("pages").getJSONObject(1)
+            val saved = client.execute(args) {}.getJSONArray("pages").getJSONObject(0)
             assertEquals("完整回答",saved.getString("original"))
             check(!saved.has("parent"))
             assertEquals(listOf(true,false,false),calls)
@@ -71,18 +71,18 @@ class BridgeTest {
             }
         }
         try {
-            val initial = JSONObject(dispatch(file.path,"""{"op":"read"}"""))
+            val initial = JSONObject(dispatch(file.path,"""{"op":"new","epoch":0,"text":"第一段\n\n第二段"}"""))
             val root = initial.getJSONArray("pages").getJSONObject(0).getString("original")
-            val result = client.execute(JSONObject("""{"op":"research","epoch":0,"start":0,"end":2}""")) {}
+            val result = client.execute(JSONObject("""{"op":"research","epoch":1,"start":0,"end":2}""")) {}
             val pages = result.getJSONArray("pages")
             assertEquals(0,pages.getJSONObject(0).getInt("head"))
             assertEquals(1,pages.getJSONObject(1).getJSONObject("evidence").getJSONArray("sources").length())
-            val merged = client.execute(JSONObject("""{"op":"adopt","epoch":1,"start":0,"end":4}""")) {}
+            val merged = client.execute(JSONObject("""{"op":"adopt","epoch":2,"start":0,"end":4}""")) {}
             val text = merged.getJSONArray("pages").getJSONObject(0).getJSONArray("versions").getJSONObject(1).getString("text")
             check(text.startsWith("咖啡为什么能提神？这是融合后的段落。"))
             check(text.endsWith(root.substringAfter("\n\n")))
             assertEquals(listOf(true,false,false),calls)
-            val undo = JSONObject(dispatch(file.path,"""{"op":"undo","epoch":2}"""))
+            val undo = JSONObject(dispatch(file.path,"""{"op":"undo","epoch":3}"""))
             assertEquals(0,undo.getJSONArray("pages").getJSONObject(0).getInt("head"))
         } finally { file.delete() }
     }
@@ -92,9 +92,9 @@ class BridgeTest {
             InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.toPath(), "bridge"
         ).toFile()
         try {
-            val result = JSONObject(dispatch(file.path, """{"op":"research","epoch":0,"whole":true}"""))
-            assertEquals(1, result.getInt("current"))
-            assertEquals(2, JSONObject(dispatch(file.path, """{"op":"read"}""")).getJSONArray("pages").length())
+            val result = JSONObject(dispatch(file.path, """{"op":"new","epoch":0,"text":"我的笔记"}"""))
+            assertEquals(0, result.getInt("current"))
+            assertEquals(1, JSONObject(dispatch(file.path, """{"op":"read"}""")).getJSONArray("pages").length())
         } finally { file.delete() }
     }
 }

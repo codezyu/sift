@@ -40,7 +40,7 @@ class ApiKeys(context: Context) {
         prefs.edit().putString("keys",Base64.encodeToString(encrypted,Base64.NO_WRAP)).apply()
     }
     fun get(): JSONObject {
-        if (!enabled) throw ReaderError("请先在「更多 → 联网与模型」配置两个渠道。")
+        if (!enabled) throw ReaderError("请先在「设置 → 联网与模型」配置两个渠道。")
         return try {
             val bytes = Base64.decode(prefs.getString("keys",""),Base64.NO_WRAP)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -114,7 +114,7 @@ class ResearchClient(
             return result
         }
         val merge = args.getString("op") == "adopt"
-        args.put("online",true).put("plan",true)
+        args.put("plan",true)
         if (!merge && !args.has("searchMessage")) {
             checkpoint(Phase.SEARCH)
             args.put("searchMessage",post(true,callCore(),session))

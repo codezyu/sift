@@ -45,4 +45,7 @@ sleep 4
 adb exec-out screencap -p > diagnostics/reader.png
 adb shell uiautomator dump /sdcard/sift.xml
 adb pull /sdcard/sift.xml diagnostics/reader.xml
-grep -q '咖啡为什么能提神' diagnostics/reader.xml
+for tab in 主页 搜索 设置; do
+    grep -q "text=\"$tab\"" diagnostics/reader.xml
+done
+grep -q '新建书页' diagnostics/reader.xml

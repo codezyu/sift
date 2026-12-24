@@ -2,6 +2,8 @@ package app.sift.reader
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
+import android.net.Uri
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
@@ -26,6 +28,12 @@ class ReaderActivity : Activity() {
     private val version get() = page.getJSONArray("versions").getJSONObject(page.getInt("head"))
     private var original = false
     private var scroll: ScrollView? = null
+    private enum class Tab(val title: String, val icon: Int) {
+        HOME("主页",R.drawable.home), SEARCH("搜索",R.drawable.search), SETTINGS("设置",R.drawable.settings)
+    }
+    private var tab = Tab.HOME
+    private var reading = false
+    private var query = ""
     private var busy = false
     private var positionKey = ""
     private val keys by lazy { ApiKeys(this) }
@@ -59,10 +67,16 @@ class ReaderActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         original = savedInstanceState?.getBoolean("original") ?: false
+        tab = Tab.entries.getOrNull(savedInstanceState?.getInt("tab") ?: 0) ?: Tab.HOME
+        reading = savedInstanceState?.getBoolean("reading") ?: false
+        query = savedInstanceState?.getString("query").orEmpty()
         request("read")
     }
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("original",original)
+        outState.putInt("tab",tab.ordinal)
+        outState.putBoolean("reading",reading)
+        outState.putString("query",query)
         super.onSaveInstanceState(outState)
     }
     override fun onPause() { savePosition(); super.onPause() }
@@ -70,20 +84,15 @@ class ReaderActivity : Activity() {
 
     private fun request(op: String, args: JSONObject = JSONObject()) {
         if (busy) return
-        if (op == "research" && !keys.enabled) {
-            var root = page
-            while (root.has("parent")) root = pages.getJSONObject(root.getInt("parent"))
-            if (root !== pages.getJSONObject(0) || page.has("evidence")) {
-                providers()
-                return
-            }
+        val remote = op in setOf("search","research","adopt")
+        if (remote && !keys.enabled) {
+            providers()
+            return
         }
         busy = true
         savePosition()
         args.put("op",op)
         if (!args.has("epoch")) args.put("epoch",state.optLong("epoch"))
-        val remote = op == "search" || (op == "research" && keys.enabled) ||
-            (op == "adopt" && page.has("evidence"))
         val progress = if (remote) AlertDialog.Builder(this).setTitle("深搜")
             .setMessage("准备资料…").setCancelable(false).setNegativeButton("取消",null).show() else null
         val cancellable = java.util.concurrent.atomic.AtomicBoolean(true)
@@ -107,7 +116,11 @@ class ReaderActivity : Activity() {
                     message(result.getString("error"))
                 } else {
                     state = result
-                    if (op != "read") original = false
+                    if (op != "read") {
+                        original = false
+                        reading = true
+                    }
+                    if (pages.length() == 0) reading = false
                     render(op == "adopt")
                 }
             } catch (e: CancellationException) {
@@ -140,9 +153,11 @@ class ReaderActivity : Activity() {
     override fun onBackPressed() {
         if (busy) return
         when {
+            !reading && tab != Tab.HOME -> switchTab(Tab.HOME)
+            !reading -> finish()
             original -> { savePosition(); original = false; render() }
             page.has("parent") -> open(page.getInt("parent"))
-            else -> finish()
+            else -> switchTab(tab)
         }
     }
 
@@ -158,17 +173,21 @@ class ReaderActivity : Activity() {
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
             View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
             View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        if (!reading) {
+            renderTabs(root)
+            return
+        }
         val child = page.has("parent")
         val bar = stack(true)
         bar.setPadding(dp(10),dp(4),dp(10),dp(4))
-        bar.addView(action(if (child) "‹ 上页" else "书库") {
-            if (child) open(page.getInt("parent")) else library()
+        bar.addView(action(if (child) "‹ 上页" else "‹ 返回") {
+            if (child) open(page.getInt("parent")) else switchTab(tab)
         })
         bar.addView(label("Sift",22).apply {
             gravity = Gravity.CENTER
             typeface = Typeface.create("serif",Typeface.ITALIC)
         }, LinearLayout.LayoutParams(0,-2,1f))
-        bar.addView(action("搜索") { search() })
+        bar.addView(action("书库") { library() })
         bar.addView(action("更多") { menu() })
         root.addView(bar)
         root.addView(rule(),-1,1)
@@ -183,8 +202,7 @@ class ReaderActivity : Activity() {
         }
         content.addView(label(if (original) "原始版本   /   只读" else
             if (page.has("evidence")) (if (child) "联网研究   /   DeepSeek · 第 $depth 层" else "联网搜索   /   DeepSeek") else
-            if (child) "离线研究样例   /   第 $depth 层" else
-            if (id == 0) "深搜   /   离线示例" else "我的书页",13,clay))
+            if (child) "研究笔记   /   第 $depth 层" else "我的书页",13,clay))
         content.addView(label(page.getString("title"),29).apply {
             typeface = Typeface.create("serif",Typeface.BOLD)
             setPadding(0,dp(12),0,dp(18))
@@ -221,14 +239,14 @@ class ReaderActivity : Activity() {
         }
         content.addView(label(if (original) "原始版本保留在设备上" else if (keys.enabled)
             "长按文字进行联网深搜。采纳后才会改写上页，可随时撤销。" else
-            "长按文字可深搜或补充问题。离线样例可试选「腺苷」和「受体」。",14,muted).apply {
+            "在设置中配置联网与模型后，即可长按文字深搜。",14,muted).apply {
             setPadding(0,dp(24),0,0)
         })
         val reader = ScrollView(this)
         reader.addView(content)
         root.addView(reader,LinearLayout.LayoutParams(-1,0,1f))
         scroll = reader
-        positionKey = "$id:$original"
+        positionKey = if (page.has("positionId")) "${page.getInt("positionId")}:$original" else "book:$id:$original"
         val saved = positions.getInt(positionKey,0)
         root.addView(rule(),-1,1)
         val foot = stack(true).apply { gravity = Gravity.CENTER }
@@ -277,17 +295,10 @@ class ReaderActivity : Activity() {
     }
 
     private fun ask(range: JSONObject) {
-        input("想进一步了解什么？","", if (keys.enabled) "联网深搜" else "打开离线样例") {
+        input("想进一步了解什么？","", "联网深搜") {
             request("research",range.put("question",it))
         }
     }
-    private fun search() {
-        if (!keys.enabled) { providers(); return }
-        input("想深入了解什么？","","联网搜索") {
-            if (it.isNotBlank()) request("search",JSONObject().put("question",it.trim()))
-        }
-    }
-
     private fun providers() {
         val form = stack().apply { setPadding(dp(22),dp(12),dp(22),0) }
         fun secret(name: String) = EditText(this).apply {
@@ -362,8 +373,159 @@ class ReaderActivity : Activity() {
         AlertDialog.Builder(this).setTitle(title).setView(field).setNegativeButton("取消",null)
             .setPositiveButton(confirm) { _,_ -> done(field.text.toString()) }.show()
     }
+    private fun switchTab(next: Tab) {
+        if (busy) return
+        savePosition()
+        scroll = null
+        original = false
+        reading = false
+        tab = next
+        getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            .hideSoftInputFromWindow(window.decorView.windowToken,0)
+        render()
+    }
+
+    private fun renderTabs(root: LinearLayout) {
+        val content = stack().apply { setPadding(dp(24),dp(32),dp(24),dp(26)) }
+        val body = ScrollView(this).apply { addView(content) }
+        root.addView(body,LinearLayout.LayoutParams(-1,0,1f))
+        content.addView(label(if (tab == Tab.HOME) "Sift" else tab.title,34).apply {
+            typeface = Typeface.create("serif",if (tab == Tab.HOME) Typeface.ITALIC else Typeface.BOLD)
+            setPadding(0,0,0,dp(24))
+        })
+        fun section(title: String) {
+            content.addView(label(title,14,clay).apply { setPadding(0,dp(20),0,dp(12)) })
+            content.addView(rule(),-1,1)
+        }
+        fun row(title: String, detail: String, select: ()->Unit) {
+            val line = stack(true).apply {
+                setPadding(0,dp(17),0,dp(17))
+                setOnClickListener { select() }
+                isFocusable = true
+            }
+            val copy = stack()
+            copy.addView(label(title,18).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
+            if (detail.isNotBlank()) copy.addView(label(detail,14,muted).apply {
+                setPadding(0,dp(5),0,0)
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            line.addView(copy,LinearLayout.LayoutParams(0,-2,1f))
+            line.addView(label("  ›",23,muted))
+            content.addView(line)
+            content.addView(rule(),-1,1)
+        }
+        fun linkZhihu() = startActivity(Intent(this,ZhihuActivity::class.java))
+        when (tab) {
+            Tab.HOME -> {
+                if (pages.length() == 0) {
+                    content.addView(label("今天想读点什么？",24).apply { typeface = Typeface.SERIF })
+                    content.addView(label("从一个问题开始，或写下自己的想法。",15,muted).apply {
+                        setPadding(0,dp(10),0,dp(20))
+                    })
+                    content.addView(primary("开始搜索") { switchTab(Tab.SEARCH) })
+                } else {
+                    section("继续阅读")
+                    val excerpt = version.getString("text").take(120).replace("\n"," ")
+                    row(page.getString("title"),excerpt) { open(id) }
+                }
+                section("发现")
+                row("知乎推荐","浏览推荐、站内搜索与原文") { linkZhihu() }
+                section("我的书库")
+                row("新建书页","") { edit(true) }
+                if (pages.length() > 0) {
+                    row("书库与探索树","共 ${pages.length()} 个书页") { library() }
+                    (pages.length()-1 downTo 0).filter { it != id && !pages.getJSONObject(it).has("parent") }
+                        .take(6).forEach { index ->
+                            row(pages.getJSONObject(index).getString("title"),"") { open(index) }
+                        }
+                }
+            }
+            Tab.SEARCH -> {
+                val field = EditText(this).apply {
+                    hint = "输入你想研究的问题"
+                    setText(query)
+                    setSelection(text.length)
+                    setTextColor(ink)
+                    setHintTextColor(muted)
+                    minLines = 3
+                    maxLines = 6
+                    gravity = Gravity.TOP
+                    addTextChangedListener(object : android.text.TextWatcher {
+                        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                            query = s.toString()
+                        }
+                        override fun afterTextChanged(s: android.text.Editable?) {}
+                    })
+                }
+                content.addView(field)
+                content.addView(primary("联网搜索") {
+                    if (query.isBlank()) field.error = "请先输入问题"
+                    else request("search",JSONObject().put("question",query.trim()))
+                })
+                if (!keys.enabled) row("配置联网与模型","开始搜索前需要配置两个渠道") { providers() }
+                val history = (pages.length()-1 downTo 0).filter {
+                    val item = pages.getJSONObject(it)
+                    item.has("evidence") && !item.has("parent")
+                }
+                if (history.isNotEmpty()) section("最近搜索")
+                history.take(12).forEach { index ->
+                    row(pages.getJSONObject(index).getString("title"),"") { open(index) }
+                }
+            }
+            Tab.SETTINGS -> {
+                section("研究与阅读")
+                row("联网与模型",if (keys.enabled) "已配置" else "配置 DeepSeek 与 OpenCode Go") { providers() }
+                row("知乎账号","登录、阅读或退出知乎") { linkZhihu() }
+                section("关于 Sift")
+                val installed = packageManager.getPackageInfo(packageName,0).versionName
+                row("检查更新","当前版本 $installed  ·  前往 GitHub Releases") { openLatestRelease() }
+            }
+        }
+        root.addView(rule(),-1,1)
+        val tabs = stack(true)
+        Tab.entries.forEach { target ->
+            val color = if (target == tab) clay else muted
+            val item = label(target.title,13,color).apply {
+                gravity = Gravity.CENTER
+                setPadding(0,dp(10),0,dp(10))
+                isSelected = target == tab
+                isFocusable = true
+                setCompoundDrawablesWithIntrinsicBounds(0,target.icon,0,0)
+                compoundDrawableTintList = android.content.res.ColorStateList.valueOf(color)
+                compoundDrawablePadding = dp(4)
+                setOnClickListener { if (target != tab) switchTab(target) }
+            }
+            tabs.addView(item,LinearLayout.LayoutParams(0,-2,1f))
+        }
+        root.addView(tabs)
+        setContentView(root)
+    }
+
+    private fun primary(title: String, select: ()->Unit) = action(title,select).apply {
+        setTextColor(Color.WHITE)
+        background = android.graphics.drawable.GradientDrawable().also {
+            it.cornerRadius = dp(10).toFloat()
+            it.setColor(clay)
+        }
+    }
+
+    private fun openLatestRelease() {
+        val url = "https://github.com/codezyu/sift/releases/latest"
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
+        } catch (_: android.content.ActivityNotFoundException) {
+            AlertDialog.Builder(this).setTitle("未找到可打开链接的应用")
+                .setMessage(url).setPositiveButton("复制链接") { _, _ ->
+                    getSystemService(android.content.ClipboardManager::class.java)
+                        .setPrimaryClip(android.content.ClipData.newPlainText("Sift Release", url))
+                }.setNegativeButton("关闭",null).show()
+        }
+    }
+
     private fun menu() {
-        AlertDialog.Builder(this).setItems(arrayOf("新建书页","查看原始版本","版本历史","书库与探索树","联网与模型","知乎 · 登录与阅读")) { _,i ->
+        AlertDialog.Builder(this).setItems(arrayOf("新建书页","查看原始版本","版本历史","书库与探索树","知乎 · 登录与阅读")) { _,i ->
             when (i) {
                 0 -> edit(true)
                 1 -> { savePosition(); original = true; render() }
@@ -375,8 +537,7 @@ class ReaderActivity : Activity() {
                             .setPositiveButton("关闭",null).show()
                     }.show()
                 }
-                4 -> providers()
-                5 -> startActivity(android.content.Intent(this,ZhihuActivity::class.java))
+                4 -> startActivity(Intent(this,ZhihuActivity::class.java))
                 else -> library()
             }
         }.show()
