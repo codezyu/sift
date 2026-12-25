@@ -269,6 +269,7 @@ class ReaderActivity : Activity() {
                         positions.edit().putInt(scrollKey(false),savedY).apply()
                         message("已加入书库")
                     }
+                    if (op=="setSummary") positions.edit().putInt(scrollKey(false),0).apply()
                     render(op == "openTask" && version.optString("taskId") == args.optString("resultId"))
                 }
             } catch (e: CancellationException) {
@@ -371,8 +372,26 @@ class ReaderActivity : Activity() {
                 setPadding(0,0,0,dp(20))
             })
         }
+        val abstracts = page.optJSONArray("abstracts")
+        if (!original && abstracts!=null && abstracts.length()>0) {
+            val top = abstracts.getJSONObject(abstracts.length()-1)
+            val box = stack().apply {
+                setPadding(dp(16),dp(12),dp(16),dp(16))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = dp(10).toFloat()
+                    setColor(Color.rgb(245,236,220))
+                }
+            }
+            val header = stack(true)
+            val title = if (top.optInt("base")==page.optInt("head")) "TL;DR" else "TL;DR · 原文已更新"
+            header.addView(label(title,15,clay).apply { typeface=Typeface.DEFAULT_BOLD },LinearLayout.LayoutParams(0,-2,1f))
+            header.addView(action("撤销摘要") { request("undoSummary") })
+            box.addView(header)
+            box.addView(label(top.getString("text"),17).apply { setLineSpacing(0f,1.35f) })
+            content.addView(box,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(20) })
+        }
         val children = if (preview!=null || original) emptyList() else
-            (0 until pages.length()).filter { pages.getJSONObject(it).optInt("parent",-1)==id }
+            (0 until pages.length()).filter { pages.getJSONObject(it).optInt("parent",-1)==id && !pages.getJSONObject(it).optBoolean("summary") }
                 .map { it to pages.getJSONObject(it) }
         val source = version.optJSONObject("source")
         val notes = ReadingNotes(if (original) page.getString("original") else version.getString("text"),
@@ -453,7 +472,9 @@ class ReaderActivity : Activity() {
             foot.addView(action("回到当前版本") { savePosition(); original = false; render() })
         } else {
             foot.addView(action("全文提问") { ask(JSONObject().put("whole",true)) })
-            if (child) foot.addView(action("整篇采纳") { request("adopt",JSONObject().put("whole",true)) })
+            if (child && page.optBoolean("summary")) foot.addView(action("采纳为 TL;DR") {
+                request("setSummary",JSONObject().put("whole",true))
+            }) else if (child) foot.addView(action("整篇采纳") { request("adopt",JSONObject().put("whole",true)) })
             if (!version.isNull("previous")) foot.addView(action("撤销") { request("undo") })
             if (preview == null) foot.addView(action("编辑") { edit(false) })
             else foot.addView(action("生成摘要") {
@@ -569,7 +590,7 @@ class ReaderActivity : Activity() {
             mode.finish()
             when (item.itemId) {
                 101 -> ask(range)
-                102 -> request("adopt",range)
+                102 -> request(if (page.optBoolean("summary")) "setSummary" else "adopt",range)
                 103 -> getSystemService(android.content.ClipboardManager::class.java)
                     .setPrimaryClip(android.content.ClipData.newPlainText("Sift",if (notes!=null && from<to) notes.body.substring(from,to) else view.text.toString().substring(a,b)))
                 else -> return false

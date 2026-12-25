@@ -207,6 +207,24 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
             pages.push(child);
             pages.len()-1
         }
+        "setSummary" => {
+            let p = &pages[id];
+            if p["summary"]!=true { return Err("请先打开摘要页".into()); }
+            let parent = p["parent"].as_u64().ok_or("没有上页")? as usize;
+            if pages[parent]["head"]!=p["base"] { return Err("原文已修改，请重新生成摘要".into()); }
+            let (excerpt,_)=selection(body(p),req)?;
+            let entry=json!({"text":excerpt,"base":p["base"]});
+            let stack=&mut pages[parent]["abstracts"];
+            if stack.is_null() { *stack=json!([]); }
+            let list=stack.as_array_mut().unwrap();
+            if list.last()!=Some(&entry) { list.push(entry); }
+            parent
+        }
+        "undoSummary" => {
+            let stack=pages[id]["abstracts"].as_array_mut().ok_or("没有摘要")?;
+            stack.pop().ok_or("没有可撤销的摘要")?;
+            id
+        }
         "adopt" => {
             let p = &pages[id];
             let parent = p["parent"].as_u64().ok_or("没有上页")? as usize;
@@ -433,6 +451,18 @@ mod tests {
         assert!(apply(&mut s,&req).is_err());
         apply(&mut s,&json!({"op":"undo","epoch":2})).unwrap();
         assert_eq!(body(&s["pages"][0]),"原文");
+    }
+
+    #[test]
+    fn summary_preserves_text_and_offsets() {
+        let mut s=branch();
+        s["pages"][1]["summary"]=json!(true);
+        apply(&mut s,&json!({"op":"setSummary","epoch":1,"whole":true})).unwrap();
+        assert_eq!(body(&s["pages"][0]),"原文");
+        assert_eq!(s["pages"][0]["head"],0);
+        assert_eq!(s["pages"][0]["abstracts"][0]["text"],"第一句第二句");
+        apply(&mut s,&json!({"op":"undoSummary","epoch":2})).unwrap();
+        assert_eq!(s["pages"][0]["abstracts"],json!([]));
     }
 
     #[test]
