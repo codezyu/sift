@@ -1106,7 +1106,7 @@ class ReaderActivity : Activity() {
                 row("知乎账号","登录、验证或退出知乎") {
                     startActivityForResult(Intent(this,ZhihuActivity::class.java),61)
                 }
-                content.addView(label("知乎热评归纳会发送标题和至多 20 条评论片段，不发送作者或登录凭据。联网深搜会发送选区和上下文，全文问题和摘要会发送全文。采纳时只发送选中材料及目标段落。密钥保存在本机，按任务指定或跟随渠道默认路由。",13,muted).apply { setPadding(0,dp(14),0,0) })
+                content.addView(label("知乎热评归纳会合并发送标题和本批评论全文，不发送作者或登录凭据。联网深搜会发送选区和上下文，全文问题和摘要会发送全文。采纳时只发送选中材料及目标段落。密钥保存在本机，按任务指定或跟随渠道默认路由。",13,muted).apply { setPadding(0,dp(14),0,0) })
                 row("提示词","自定义各项任务的模型指令") { PromptSettings.show(this) }
                 section("任务队列")
                 row("后台任务","查看进度、重试或取消") { taskMenu() }

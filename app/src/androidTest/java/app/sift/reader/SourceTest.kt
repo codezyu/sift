@@ -7,16 +7,16 @@ import org.junit.Test
 import java.io.File
 
 class SourceTest {
-    @Test fun commentsUseOneBoundedRequest() {
+    @Test fun commentsUseOneCompleteRequest() {
         var calls=0
-        val rows=List(25) { JSONObject().put("author","private").put("text","字".repeat(301)) }
+        val rows=List(25) { JSONObject().put("author","private").put("text","字".repeat(600)+"结尾 $it") }
         summarizeBatch("标题",rows,"归纳") { role,payload,_ ->
             calls++
             check(role==Role.COMMENTS)
             val user=JSONObject(payload.getJSONArray("messages").getJSONObject(1).getString("content"))
             val comments=user.getJSONArray("comments")
-            check(comments.length()==20 && !user.toString().contains("private"))
-            check(comments.getJSONObject(0).getString("text").length==300)
+            check(comments.length()==rows.size && !user.toString().contains("private"))
+            for (n in rows.indices) check(comments.getJSONObject(n).getString("text")==rows[n].getString("text"))
             JSONObject().put("content","摘要")
         }
         check(calls==1)
