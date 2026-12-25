@@ -36,9 +36,11 @@ class ReaderActivity : Activity() {
     private var original = false
     private var scroll: ScrollView? = null
     private enum class Tab(val title: String, val icon: Int) {
-        HOME("主页",R.drawable.home), SEARCH("搜索",R.drawable.search), SETTINGS("设置",R.drawable.settings)
+        HOME("主页",R.drawable.home), LIBRARY("书库",R.drawable.library),
+        SETTINGS("设置",R.drawable.settings), SEARCH("搜索",R.drawable.search)
     }
     private var tab = Tab.HOME
+    private var searchFrom = Tab.HOME
     private var reading = false
     private var query = ""
     private var busy = false
@@ -76,6 +78,7 @@ class ReaderActivity : Activity() {
         super.onCreate(savedInstanceState)
         original = savedInstanceState?.getBoolean("original") ?: false
         tab = Tab.entries.getOrNull(savedInstanceState?.getInt("tab") ?: 0) ?: Tab.HOME
+        searchFrom = Tab.entries.getOrNull(savedInstanceState?.getInt("searchFrom") ?: 0) ?: Tab.HOME
         reading = savedInstanceState?.getBoolean("reading") ?: false
         query = savedInstanceState?.getString("query").orEmpty()
         request("read")
@@ -83,6 +86,7 @@ class ReaderActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("original",original)
         outState.putInt("tab",tab.ordinal)
+        outState.putInt("searchFrom",searchFrom.ordinal)
         outState.putBoolean("reading",reading && preview == null)
         outState.putString("query",query)
         super.onSaveInstanceState(outState)
@@ -141,7 +145,7 @@ class ReaderActivity : Activity() {
                     if (op == "delete") {
                         scroll = null
                         reading = false
-                        tab = Tab.HOME
+                        tab = Tab.LIBRARY
                         offsets.clear()
                         message("已删除")
                     }
@@ -181,6 +185,7 @@ class ReaderActivity : Activity() {
     override fun onBackPressed() {
         if (busy) return
         when {
+            !reading && tab == Tab.SEARCH -> switchTab(searchFrom)
             !reading && tab != Tab.HOME -> switchTab(Tab.HOME)
             !reading -> finish()
             original -> { savePosition(); original = false; render() }
@@ -464,9 +469,9 @@ class ReaderActivity : Activity() {
         val panel = list.container ?: return
         panel.removeAllViews()
         val bar = stack(true)
-        if (list === feed) bar.addView(View(this),LinearLayout.LayoutParams(0,1,1f))
+        if (list === feed) bar.addView(label("发现",16,clay),LinearLayout.LayoutParams(0,-2,1f))
         else bar.addView(label("搜索结果 · "+list.term,16,clay),LinearLayout.LayoutParams(0,-2,1f))
-        if (!list.loading) bar.addView(action("刷新") { fetchCards(list,list.term) })
+        if (!list.loading) bar.addView(action(if (list === feed) "刷新知乎" else "刷新") { fetchCards(list,list.term) })
         panel.addView(bar)
         if (list.note.isNotEmpty()) panel.addView(label(list.note,14,muted).apply { setPadding(0,dp(10),0,dp(12)) })
         for (item in list.items) {
@@ -627,6 +632,10 @@ class ReaderActivity : Activity() {
         reading = false
         preview = null
         tabScroll?.let { offsets[tab] = it.scrollY }; tabScroll = null
+        if (next == Tab.SEARCH && tab != Tab.SEARCH) {
+            searchFrom = tab
+            offsets.remove(Tab.SEARCH)
+        }
         tab = next
         getSystemService(android.view.inputmethod.InputMethodManager::class.java)
             .hideSoftInputFromWindow(window.decorView.windowToken,0)
@@ -634,13 +643,29 @@ class ReaderActivity : Activity() {
     }
 
     private fun renderTabs(root: LinearLayout) {
-        val content = stack().apply { setPadding(dp(24),dp(32),dp(24),dp(26)) }
+        val header = stack(true).apply { setPadding(dp(24),dp(16),dp(14),dp(12)) }
+        header.addView(label(when (tab) {
+            Tab.HOME -> "Sift"
+            Tab.LIBRARY -> "我的书库"
+            else -> tab.title
+        },32).apply {
+            typeface = Typeface.create("serif",if (tab == Tab.HOME) Typeface.ITALIC else Typeface.BOLD)
+        },LinearLayout.LayoutParams(0,-2,1f))
+        if (tab == Tab.SEARCH) {
+            header.addView(action("取消") { switchTab(searchFrom) })
+        } else {
+            header.addView(ImageButton(this).apply {
+                setImageResource(R.drawable.search)
+                setColorFilter(ink)
+                contentDescription = "搜索"
+                setBackgroundColor(Color.TRANSPARENT)
+                setOnClickListener { switchTab(Tab.SEARCH) }
+            },dp(48),dp(48))
+        }
+        root.addView(header)
+        val content = stack().apply { setPadding(dp(24),dp(6),dp(24),dp(26)) }
         val body = ScrollView(this).apply { addView(content) }
         root.addView(body,LinearLayout.LayoutParams(-1,0,1f))
-        content.addView(label(if (tab == Tab.HOME) "Sift" else tab.title,34).apply {
-            typeface = Typeface.create("serif",if (tab == Tab.HOME) Typeface.ITALIC else Typeface.BOLD)
-            setPadding(0,0,0,dp(24))
-        })
         fun section(title: String) {
             content.addView(label(title,14,clay).apply { setPadding(0,dp(20),0,dp(12)) })
             content.addView(rule(),-1,1)
@@ -668,13 +693,7 @@ class ReaderActivity : Activity() {
         results.container = null
         when (tab) {
             Tab.HOME -> {
-                if (pages.length() == 0) {
-                    content.addView(label("今天想读点什么？",24).apply { typeface = Typeface.SERIF })
-                    content.addView(label("从一个问题开始，或写下自己的想法。",15,muted).apply {
-                        setPadding(0,dp(10),0,dp(20))
-                    })
-                    content.addView(primary("开始搜索") { switchTab(Tab.SEARCH) })
-                } else {
+                if (pages.length() > 0) {
                     section("继续阅读")
                     val excerpt = version.getString("text").take(120).replace("\n"," ")
                     row(page.getString("title"),excerpt) { open(id) }
@@ -683,14 +702,25 @@ class ReaderActivity : Activity() {
                 feed.container = panel
                 content.addView(panel)
                 if (feed.started) paintCards(feed) else fetchCards(feed)
-                section("我的书库")
-                row("新建书页","") { edit(true) }
-                if (pages.length() > 0) {
-                    row("书库与探索树","共 ${pages.length()} 个书页") { library() }
-                    (pages.length()-1 downTo 0).filter { it != id && !pages.getJSONObject(it).has("parent") }
-                        .take(6).forEach { index ->
-                            row(pages.getJSONObject(index).getString("title"),"") { open(index) }
-                        }
+            }
+            Tab.LIBRARY -> {
+                content.addView(primary("新建书页") { edit(true) })
+                if (pages.length() == 0) {
+                    section("书库还是空的")
+                    content.addView(label("阅读时点「加入书库」，或完成第一次探索，文章就会保存在这里。",16,muted)
+                        .apply { setLineSpacing(0f,1.45f); setPadding(0,dp(16),0,0) })
+                } else {
+                    val roots = (pages.length()-1 downTo 0).filter { !pages.getJSONObject(it).has("parent") }
+                    row("探索树","共 ${roots.size} 篇文章 · ${pages.length()-roots.size} 个研究分支") { library() }
+                    section("已保存文章")
+                    for (index in roots) {
+                        val item = pages.getJSONObject(index)
+                        val current = item.getJSONArray("versions").getJSONObject(item.getInt("head"))
+                        val source = item.optJSONObject("origin")?.optString("author")?.let { "知乎 · $it" }
+                            ?: if (item.has("evidence")) "联网研究" else "书页"
+                        val excerpt = current.getString("text").take(100).replace('\n',' ')
+                        row(item.getString("title"),"$source　$excerpt") { open(index) }
+                    }
                 }
             }
             Tab.SEARCH -> {
@@ -752,9 +782,14 @@ class ReaderActivity : Activity() {
                 row("检查更新","当前版本 $installed  ·  前往 GitHub Releases") { openLatestRelease() }
             }
         }
+        if (tab == Tab.SEARCH) {
+            setContentView(root)
+            body.post { body.scrollTo(0,offsets[Tab.SEARCH] ?: 0) }
+            return
+        }
         root.addView(rule(),-1,1)
         val tabs = stack(true)
-        Tab.entries.forEach { target ->
+        listOf(Tab.HOME,Tab.LIBRARY,Tab.SETTINGS).forEach { target ->
             val color = if (target == tab) clay else muted
             val item = label(target.title,13,color).apply {
                 gravity = Gravity.CENTER

@@ -65,14 +65,23 @@ class TabsTest {
                 }
             }
             expect("主页")
+            expect("书库",true)
+            expect("我的书库")
             expect("新建书页")
-            expect("搜索",true)
+            scenario.onActivity {
+                check(find(it.window.decorView,"搜索")==null)
+                val buttons = arrayListOf<View>()
+                it.window.decorView.findViewsWithText(buttons,"搜索",View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+                check(buttons.single().performClick())
+            }
             expect("联网搜索")
             expect("知乎站内搜索")
             scenario.onActivity {
                 check(find(it.window.decorView,"配置联网与模型") == null)
                 check(find(it.window.decorView,"添加密钥") == null)
             }
+            expect("取消",true)
+            expect("我的书库")
             expect("设置",true)
             expect("DeepSeek · 联网搜索")
             expect("OpenCode Go · 内容分析")
@@ -91,7 +100,7 @@ class TabsTest {
                 })
             } finally { Intents.release() }
             expect("主页",true)
-            expect("新建书页")
+            scenario.onActivity { check(find(it.window.decorView,"新建书页")==null) }
         }
     }
 }
