@@ -7,7 +7,7 @@ import android.text.style.*
 import org.json.JSONArray
 import org.json.JSONObject
 
-class ReadingNotes(val body:String, children:List<Pair<Int,JSONObject>>, density:Float) {
+class ReadingNotes(val body:String, children:List<Pair<Int,JSONObject>>, density:Float, fusion:JSONObject? = null) {
     private data class Insert(val index:Int,val anchor:Int,val begin:Int,val end:Int)
     private val inserts = mutableListOf<Insert>()
     val display: SpannableString
@@ -15,6 +15,9 @@ class ReadingNotes(val body:String, children:List<Pair<Int,JSONObject>>, density
         val out = StringBuilder()
         var offset = 0
         val notes = children.map { (index,child) ->
+            if (fusion!=null && fusion.optInt("page",-1)==index) {
+                return@map Triple((fusion.getInt("start")+fusion.getInt("length")).coerceIn(0,body.length),index,child)
+            }
             val quote = child.optString("quote")
             val saved = child.optInt("focusStart",-1)
             val start = when {
@@ -31,6 +34,11 @@ class ReadingNotes(val body:String, children:List<Pair<Int,JSONObject>>, density
             out.append(body,offset,anchor)
             offset=anchor
             val begin=out.length
+            if (fusion!=null && fusion.optInt("page",-1)==index) {
+                out.append("\n\n已融合 · 查看修改与来源  ›")
+                inserts.add(Insert(-1,anchor,begin,out.length))
+                continue
+            }
             val focus = child.optString("quote").replace('\n',' ').take(24)
             val question = child.optString("question").ifBlank { "深入理解「$focus」" }
             val answer = child.getJSONArray("versions").getJSONObject(child.getInt("head"))

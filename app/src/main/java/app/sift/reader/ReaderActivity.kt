@@ -374,10 +374,10 @@ class ReaderActivity : Activity() {
         val children = if (preview!=null || original) emptyList() else
             (0 until pages.length()).filter { pages.getJSONObject(it).optInt("parent",-1)==id }
                 .map { it to pages.getJSONObject(it) }
-        val notes = ReadingNotes(if (original) page.getString("original") else version.getString("text"),
-            children,resources.displayMetrics.density)
-        val text = notes.display
         val source = version.optJSONObject("source")
+        val notes = ReadingNotes(if (original) page.getString("original") else version.getString("text"),
+            children,resources.displayMetrics.density,source)
+        val text = notes.display
         val article = label(text,19).apply {
             typeface = Typeface.SERIF
             setLineSpacing(0f,1.64f)
@@ -393,7 +393,7 @@ class ReaderActivity : Activity() {
                 }
                 false
             }
-            article.setOnClickListener { if (!article.hasSelection()) tapped?.let { open(it) } }
+            article.setOnClickListener { if (!article.hasSelection()) tapped?.let { if (it<0 && source!=null) fusionDetail(source) else open(it) } }
         }
         content.addView(article)
         if (source != null && !original && positions.getBoolean("highlight",true)) {
@@ -419,7 +419,7 @@ class ReaderActivity : Activity() {
             content.addView(action("检索资料与来源  ·  ${refs.length()}") { showSources(notes) })
         }
         if (source != null && !original) {
-            content.addView(action("查看采纳来源  ↗") { open(source.getInt("page")) })
+            content.addView(action("查看融合前后与来源") { fusionDetail(source) })
         }
         content.addView(label(if (preview != null) "临时阅读 · 加入书库或首次探索成功后保存。" else if (original) "原始版本保留在设备上" else
             "长按文字进行联网深搜。采纳后才会改写上页，可随时撤销。",14,muted).apply {
@@ -457,6 +457,28 @@ class ReaderActivity : Activity() {
                 reader.scrollTo(0,article.top + layout.getLineTop(line) - dp(90))
             } else reader.scrollTo(0,saved)
         }
+    }
+
+    private fun fusionDetail(source:JSONObject) {
+        val old = page.getJSONArray("versions").getJSONObject(version.getInt("previous")).getString("text")
+        val now = version.getString("text")
+        val start = source.getInt("start")
+        val end = start+source.getInt("length")
+        val before = old.substring(start,old.length-(now.length-end))
+        val after = now.substring(start,end)
+        val form = stack().apply { setPadding(dp(22),dp(12),dp(22),dp(12)) }
+        fun part(name:String,content:String) {
+            form.addView(label(name,14,clay).apply { setPadding(0,dp(12),0,dp(6)) })
+            form.addView(label(content,17).apply { setLineSpacing(0f,1.4f) })
+        }
+        part("融合前",before)
+        part("融合后",after)
+        part("本次采纳的内容",source.getString("excerpt"))
+        AlertDialog.Builder(this).setTitle("本次融合")
+            .setView(ScrollView(this).apply { addView(form) })
+            .setPositiveButton("查看研究页") { _,_ -> open(source.getInt("page")) }
+            .setNeutralButton("撤销本次融合") { _,_ -> request("undo") }
+            .setNegativeButton("关闭",null).show()
     }
 
     private fun renderImages(view: TextView, origin: JSONObject, retry: TextView) {

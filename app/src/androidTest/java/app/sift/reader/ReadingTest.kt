@@ -3,8 +3,35 @@ package app.sift.reader
 import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONObject
 import org.junit.Test
+import kotlinx.coroutines.async
 
 class ReadingTest {
+    @Test fun replacementHasLocalDiffAndSource() {
+        val child=JSONObject("""{"question":"补充","quote":"原句"}""")
+        val source=JSONObject("""{"start":0,"length":5,"page":1}""")
+        val notes=ReadingNotes("一句新话。",listOf(1 to child),1f,source)
+        notes.markChanges("一句旧话。",0,5)
+        val changes=notes.display.getSpans(0,5,android.text.style.BackgroundColorSpan::class.java)
+        check(changes.size==1 && notes.display.getSpanStart(changes[0])==2 && notes.display.getSpanEnd(changes[0])==3)
+        check(notes.childAt(notes.display.toString().indexOf("已融合"))==-1)
+    }
+
+    @Test fun capacityCanChangeWhileBusy() = kotlinx.coroutines.runBlocking {
+        val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+        val original=TaskCapacity.limit(ctx)
+        try {
+            TaskCapacity.configure(ctx,1)
+            TaskCapacity.run(ctx) {
+                val queued=async(start=kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                    TaskCapacity.run(ctx) { 42 }
+                }
+                check(!queued.isCompleted)
+                TaskCapacity.configure(ctx,2)
+                check(kotlinx.coroutines.withTimeout(3000) { queued.await() } == 42)
+            }
+        } finally { TaskCapacity.configure(ctx,original) }
+    }
+
     @Test fun inlineAnswersDoNotChangeSelection() {
         val text = "前言📚内容。\n\n下一段。"
         val question = JSONObject("""{"focusStart":4,"quote":"内容","question":"解释含义","head":0,"versions":[{"text":"我的回答"}]}""")
