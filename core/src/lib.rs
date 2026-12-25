@@ -138,6 +138,17 @@ fn contains_result(p:&Value,task:&str) -> bool {
     p["taskId"]==task || p["versions"].as_array().unwrap().iter().any(|v| v["taskId"]==task)
 }
 
+fn labels(value:&Value) -> Value {
+    let mut result = Vec::new();
+    for tag in value.as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let trimmed=tag.trim().trim_start_matches('#').trim();
+        if trimmed.is_empty() || trimmed.chars().count()>24 || trimmed.chars().any(char::is_control) { continue; }
+        if !result.contains(&trimmed) { result.push(trimmed); }
+        if result.len()==12 { break; }
+    }
+    json!(result)
+}
+
 fn apply(state: &mut Value, req: &Value) -> Result<()> {
     let op = req["op"].as_str().ok_or("缺少操作")?;
     if op == "read" { return Ok(()); }
@@ -153,10 +164,25 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
         return Err("后台已更新正文，请先查看最新版本".into());
     }
     let target = match op {
+        "tags" => {
+            let tags = if req["taskId"].is_string() {
+                if pages[id]["tags"].as_array().is_some_and(|a| !a.is_empty()) { return Ok(()); }
+                let generated:Value=serde_json::from_str(req["analysis"]["content"].as_str().unwrap_or("").trim())?;
+                let mut tags=labels(&generated);
+                if tags==json!([]) { return Err("没有生成可用标签".into()); }
+                tags.as_array_mut().unwrap().truncate(3);
+                tags
+            } else { labels(&req["tags"]) };
+            pages[id]["tags"]=tags;
+            id
+        }
         "import" => {
             let source = &req["origin"];
             let key = source["key"].as_str().filter(|v| !v.is_empty()).ok_or("缺少来源标识")?;
             if let Some(existing) = pages.iter().position(|p| p["origin"]["key"] == key) {
+                if req["tags"].is_array() && labels(&req["tags"])!=json!([]) {
+                    pages[existing]["tags"]=labels(&req["tags"]);
+                }
                 existing
             } else {
                 let title = req["title"].as_str().ok_or("缺少标题")?;
@@ -164,6 +190,7 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
                 if text.is_empty() { return Err("未获取到正文".into()); }
                 let mut root = page(title,text);
                 root["origin"] = source.clone();
+                root["tags"] = labels(&req["tags"]);
                 pages.push(root);
                 pages.len()-1
             }
@@ -269,7 +296,7 @@ fn run(db: &mut Connection, req: &Value) -> Result<Value> {
     let epoch = state["epoch"].clone();
     let old_count = state["pages"].as_array().unwrap().len();
     if let Some(task) = background {
-        if !matches!(req["op"].as_str(), Some("search" | "research" | "summary" | "adopt")) {
+        if !matches!(req["op"].as_str(), Some("search" | "research" | "summary" | "adopt" | "tags")) {
             return Err("不支持后台修改正文".into());
         }
         let pages = state["pages"].as_array().unwrap();
@@ -281,6 +308,9 @@ fn run(db: &mut Connection, req: &Value) -> Result<Value> {
                     else { p["scrollKey"].as_str().map(str::to_owned).unwrap_or_else(||format!("book:{i}")) };
                 identity == key
             }).ok_or("原书页已删除，任务已停止")?;
+            if req["op"]=="tags" && pages[index]["tags"].as_array().is_some_and(|a| !a.is_empty()) {
+                return Ok(json!({"skip":true}));
+            }
             if pages[index]["head"] != req["sourceVersion"] { return Err("原书页已有修改，请重新选取".into()); }
             state["current"] = json!(index);
         }
@@ -307,7 +337,9 @@ fn run(db: &mut Connection, req: &Value) -> Result<Value> {
     apply(&mut state,req)?;
     if let Some(task) = background {
         let index = state["current"].as_u64().unwrap() as usize;
-        if req["op"]=="adopt" {
+        if req["op"]=="tags" {
+            state["pages"][index]["tagTask"] = json!(task);
+        } else if req["op"]=="adopt" {
             let version = head(&state["pages"][index]);
             state["pages"][index]["versions"][version]["taskId"]=json!(task);
         } else {
@@ -325,7 +357,9 @@ fn run(db: &mut Connection, req: &Value) -> Result<Value> {
     }
     tx.commit()?;
     if background.is_some() && req["compact"]==true {
-        return Ok(json!({"saved":true}));
+        let tag = state["pages"].as_array().unwrap().iter().skip(old_count)
+            .find(|p| p["parent"].is_null()).map(|p|json!({"sourceKey":p["scrollKey"],"sourceVersion":p["head"]}));
+        return Ok(json!({"saved":true,"tag":tag}));
     }
     Ok(state)
 }
@@ -451,6 +485,18 @@ mod tests {
         assert!(apply(&mut s,&req).is_err());
         apply(&mut s,&json!({"op":"undo","epoch":2})).unwrap();
         assert_eq!(body(&s["pages"][0]),"原文");
+    }
+
+    #[test]
+    fn manual_tags_win_over_late_ai() {
+        let mut db=Connection::open_in_memory().unwrap();
+        run(&mut db,&json!({"op":"new","epoch":0,"text":"原文"})).unwrap();
+        let task=json!({"op":"tags","sourceKey":"revision:0","sourceVersion":0,"taskId":"tags",
+            "analysis":{"content":"[\"自动\"]"}});
+        run(&mut db,&json!({"op":"tags","epoch":1,"tags":["手动","手动"]})).unwrap();
+        assert_eq!(run(&mut db,&task).unwrap()["skip"],true);
+        let result=run(&mut db,&json!({"op":"read"})).unwrap();
+        assert_eq!(result["pages"][0]["tags"],json!(["手动"]));
     }
 
     #[test]

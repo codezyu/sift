@@ -13,12 +13,17 @@ class ResearchWorker(context: Context, params: WorkerParameters) : CoroutineWork
 
         const val TAG = "sift-research"
         fun file(context: Context, id: String) = File(context.noBackupFilesDir,"research-$id.json")
+        fun tag(context:Context, source:JSONObject) {
+            if (ApiKeys(context).pool(Service.ANALYSIS).names.isEmpty()) return
+            queue(context,source.put("op","tags").put("taskLabel","自动标签"))
+        }
         fun queue(context: Context, args: JSONObject) {
             val signature = listOf("op","sourceKey","sourceVersion","start","end","whole","question","searchOnly")
                 .map { args.optString(it) } + listOf(args.optJSONObject("preview")?.optJSONObject("origin")?.optString("key").orEmpty())
             val name = "sift-" + java.util.UUID.nameUUIDFromBytes(org.json.JSONArray(signature).toString().toByteArray())
             val work = OneTimeWorkRequestBuilder<ResearchWorker>()
                 .addTag(TAG)
+                .addTag("op:"+args.getString("op"))
                 .addTag("label:"+args.optString("taskLabel").ifBlank { args.optString("question") }.take(30))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .build()
@@ -57,7 +62,7 @@ class ResearchWorker(context: Context, params: WorkerParameters) : CoroutineWork
             val transport = ModelTransport(ApiKeys(applicationContext))
             val job = currentCoroutineContext().job
             val client = ResearchClient(path,transport::post)
-            client.execute(args) { phase ->
+            val result = client.execute(args) { phase ->
                 job.ensureActive()
                 if (isStopped) throw CancellationException("已取消")
                 if (phase == Phase.ANALYZE && args.has("searchMessage")) {
@@ -65,6 +70,7 @@ class ResearchWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 }
                 setProgressAsync(workDataOf("phase" to phase.label))
             }
+            result.optJSONObject("tag")?.let { runCatching { tag(applicationContext,it) } }
             input.delete()
             Result.success()
         } catch (e: CancellationException) {

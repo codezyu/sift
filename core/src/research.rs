@@ -76,6 +76,14 @@ pub(super) fn plan(state:&Value, req:&Value) -> Result<Value> {
     let p = &pages[state["current"].as_u64().unwrap_or(0) as usize];
     if req["op"] != "search" && p.is_null() { return Err("请先打开书页".into()); }
     let question = req["question"].as_str().unwrap_or("").trim();
+    if req["op"]=="tags" {
+        let existing:std::collections::BTreeSet<_> = pages.as_array().unwrap().iter().rev()
+            .flat_map(|p|p["tags"].as_array().into_iter().flatten()).filter_map(Value::as_str).take(64).collect();
+        let mut draft=chat("为书库文章生成1至3个简短中文主题标签，优先复用已有标签。只输出 JSON 字符串数组，不要解释或代码块。",
+            json!({"title":p["title"],"excerpt":body(p).chars().take(800).collect::<String>(),"existing":existing}));
+        draft["max_tokens"]=json!(512);
+        return Ok(draft);
+    }
     if req["op"] == "summary" {
         return Ok(chat("仅根据提供的文章提炼核心论点、证据和局限，写一段简明摘要，不补充外部事实。",
             json!({"title":p["title"],"text":body(p)})));

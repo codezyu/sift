@@ -46,6 +46,7 @@ class ReaderActivity : Activity() {
     private var searchFrom = Tab.HOME
     private var reading = false
     private var query = ""
+    private var filterTag: String? = null
     private var busy = false
     private var positionKey = ""
     private val history by lazy { ReadingHistory(this) }
@@ -112,7 +113,16 @@ class ReaderActivity : Activity() {
     }
 
     private fun updateTasks(all:List<WorkInfo>) {
-        visibleTasks = all.filter { it.state != WorkInfo.State.CANCELLED && !dismissed.contains(it.id.toString()) }
+        visibleTasks = all.filter { it.state != WorkInfo.State.CANCELLED && !dismissed.contains(it.id.toString()) &&
+            !(it.state==WorkInfo.State.SUCCEEDED && "op:tags" in it.tags) }
+        if (!busy && !reading && tab==Tab.LIBRARY && all.any { "op:tags" in it.tags && it.state==WorkInfo.State.SUCCEEDED &&
+                !dismissed.contains(it.id.toString()) }) {
+            val cleared = dismissed.edit()
+            all.filter { "op:tags" in it.tags && it.state==WorkInfo.State.SUCCEEDED }
+                .forEach { cleared.putBoolean(it.id.toString(),true) }
+            cleared.apply()
+            request("read")
+        }
         val bar = banner ?: return
         bar.visibility = if (visibleTasks.isEmpty()) View.GONE else View.VISIBLE
         val ready = visibleTasks.count { it.state==WorkInfo.State.SUCCEEDED }
@@ -265,6 +275,10 @@ class ReaderActivity : Activity() {
                         message("已删除")
                     }
                     if (pages.length() == 0) reading = false
+                    if (op in setOf("import","new","tags") && tagsOf(page).isEmpty()) {
+                        runCatching { ResearchWorker.tag(this@ReaderActivity,JSONObject()
+                            .put("sourceKey",bookKey(page,id)).put("sourceVersion",page.getInt("head"))) }
+                    }
                     if (savedY != null) {
                         positions.edit().putInt(scrollKey(false),savedY).apply()
                         message("已加入书库")
@@ -330,7 +344,7 @@ class ReaderActivity : Activity() {
             typeface = Typeface.create("serif",Typeface.ITALIC)
         }, LinearLayout.LayoutParams(0,-2,1f))
         if (preview != null) {
-            bar.addView(action("加入书库") { preview?.let { request("import",JSONObject(it.toString())) } })
+            bar.addView(action("加入书库") { tagDialog(true) })
         } else {
             bar.addView(action("更多") { menu() })
         }
@@ -965,14 +979,31 @@ class ReaderActivity : Activity() {
                 } else {
                     val roots = (pages.length()-1 downTo 0).filter { !pages.getJSONObject(it).has("parent") }
                     row("探索树","共 ${roots.size} 篇文章 · ${pages.length()-roots.size} 个研究分支") { library() }
+                    val availableTags = allTags()
+                    if (filterTag !in availableTags) filterTag = null
+                    if (availableTags.isNotEmpty()) {
+                        val chips = stack(true)
+                        (listOf<String?>(null)+availableTags).forEach { tag ->
+                            chips.addView(action(tag ?: "全部") {
+                                filterTag=tag
+                                offsets[Tab.LIBRARY]=0
+                                render()
+                            }.apply {
+                                if (tag==filterTag) setBackgroundColor(Color.rgb(246,234,218))
+                            })
+                        }
+                        content.addView(HorizontalScrollView(this).apply { addView(chips) })
+                    }
                     section("已保存文章")
                     for (index in roots) {
                         val item = pages.getJSONObject(index)
+                        val tags = tagsOf(item)
+                        if (filterTag!=null && filterTag !in tags) continue
                         val current = item.getJSONArray("versions").getJSONObject(item.getInt("head"))
                         val source = item.optJSONObject("origin")?.optString("author")
                             ?: if (item.has("evidence")) "联网研究" else "书页"
                         val excerpt = current.getString("text").take(100).replace('\n',' ')
-                        row(item.getString("title"),"$source　$excerpt") { open(index) }
+                        row(item.getString("title"),tags.joinToString(" ") { "#$it" } + "  $source　$excerpt") { open(index) }
                     }
                 }
             }
@@ -1159,8 +1190,49 @@ class ReaderActivity : Activity() {
             .show()
     }
 
+    private fun tagsOf(item:JSONObject):List<String> {
+        val array=item.optJSONArray("tags") ?: return emptyList()
+        return (0 until array.length()).map { array.getString(it) }
+    }
+
+    private fun allTags()=(0 until pages.length()).flatMap { tagsOf(pages.getJSONObject(it)) }.distinct().sorted()
+
+    private fun tagDialog(adding:Boolean) {
+        val form=stack().apply { setPadding(dp(22),dp(12),dp(22),0) }
+        val field=EditText(this).apply {
+            hint="标签，用逗号分隔"
+            setText(tagsOf(page).joinToString("，"))
+        }
+        fun chosen()=field.text.toString().split('，',',','、').map { it.trim().trimStart('#') }
+            .filter { it.isNotBlank() }.distinct()
+        form.addView(field)
+        form.addView(label("可留空。已配置分析模型时，AI 会根据标题和正文前 800 字自动打标。手动标签始终优先。",14,muted))
+        val chips=stack(true)
+        allTags().forEach { tag ->
+            chips.addView(action("#$tag") {
+                val values=chosen().toMutableList()
+                if (!values.remove(tag)) values.add(tag)
+                field.setText(values.joinToString("，"))
+                field.setSelection(field.length())
+            })
+        }
+        form.addView(HorizontalScrollView(this).apply { addView(chips) })
+        val dialog=AlertDialog.Builder(this).setTitle(if (adding) "加入书库" else "编辑标签")
+            .setView(form).setPositiveButton("保存",null).setNegativeButton("取消",null).show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val tags=chosen()
+            if (tags.size>12 || tags.any { it.length>24 || it.any(Char::isISOControl) }) {
+                field.error="最多 12 个标签，每个不超过 24 字"
+            } else {
+                val data=if (adding) JSONObject(page.toString()) else JSONObject()
+                request(if (adding) "import" else "tags",data.put("tags",org.json.JSONArray(tags)))
+                dialog.dismiss()
+            }
+        }
+    }
+
     private fun menu() {
-        AlertDialog.Builder(this).setItems(arrayOf("新建书页","查看原始版本","版本历史","探索树","生成文章摘要","删除书页",if (positions.getBoolean("highlight",true)) "隐藏融合标记" else "显示融合标记")) { _,i ->
+        AlertDialog.Builder(this).setItems(arrayOf("新建书页","查看原始版本","版本历史","探索树","生成文章摘要","删除书页",if (positions.getBoolean("highlight",true)) "隐藏融合标记" else "显示融合标记","编辑标签")) { _,i ->
             when (i) {
                 0 -> edit(true)
                 1 -> { savePosition(); original = true; render() }
@@ -1173,6 +1245,7 @@ class ReaderActivity : Activity() {
                     }.show()
                 }
                 4 -> request("summary",JSONObject().put("whole",true).put("question","文章摘要"))
+                7 -> tagDialog(false)
                 5 -> deletePage()
                 6 -> {
                     savePosition()
