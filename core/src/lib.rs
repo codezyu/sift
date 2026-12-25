@@ -180,6 +180,7 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
             let question = req["question"].as_str().ok_or("请填写问题")?;
             let mut root = research::article(question,req)?;
             root["question"] = json!(question);
+            root["session"] = req["session"].clone();
             pages.push(root);
             pages.len()-1
         }
@@ -194,6 +195,7 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
             child["quote"] = json!(part);
             child["question"] = json!(question);
             child["anchor"] = json!(end);
+            child["focusStart"] = json!(body(p)[..end-part.len()].encode_utf16().count());
             pages.push(child);
             pages.len()-1
         }

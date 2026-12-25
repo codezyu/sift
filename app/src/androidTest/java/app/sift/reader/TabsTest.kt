@@ -18,21 +18,21 @@ class TabsTest {
             scenario.onActivity { activity ->
                 val text = TextView(activity).apply {
                     setTextIsSelectable(true)
-                    setText("可选正文",TextView.BufferType.SPANNABLE)
+                    setText("第一句。选择📚正文。\n\n下一段。",TextView.BufferType.SPANNABLE)
                 }
-                val normal = View(activity)
-                val bar = android.widget.LinearLayout(activity)
-                val callback = activity.selectionMenu(text,true,normal,bar)
+                val callback = activity.selectionMenu(text,true)
                 val mode = checkNotNull(activity.startActionMode(callback,android.view.ActionMode.TYPE_FLOATING))
                 val menu = mode.menu
                 menu.add("外部应用").intent = Intent(Intent.ACTION_PROCESS_TEXT)
                 callback.onPrepareActionMode(mode,menu)
-                check(menu.size()==1 && menu.getItem(0).itemId==android.R.id.selectAll)
-                check((0 until bar.childCount).map { (bar.getChildAt(it) as TextView).text.toString() } ==
-                    listOf("深搜","采纳选中","复制"))
-                check(normal.visibility==View.GONE)
+                check((0 until menu.size()).map { menu.getItem(it).title.toString() } ==
+                    listOf("深搜","采纳选中","复制","全选"))
+                val doc = text.text.toString()
+                val (a,b) = expandRange(doc,4 to 6,false)
+                check(doc.substring(a,b)=="选择📚正文。")
+                val (c,d) = expandRange(doc,4 to 6,true)
+                check(doc.substring(c,d)=="第一句。选择📚正文。")
                 mode.finish()
-                check(normal.visibility==View.VISIBLE && bar.visibility==View.GONE)
             }
         }
     }

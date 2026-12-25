@@ -48,6 +48,7 @@ class ReaderActivity : Activity() {
     private var query = ""
     private var busy = false
     private var positionKey = ""
+    private val history by lazy { ReadingHistory(this) }
     private val keys by lazy { ApiKeys(this) }
     private val client by lazy {
         ResearchClient(filesDir.resolve("reading-demo.db").path, ModelTransport(keys)::post)
@@ -178,6 +179,22 @@ class ReaderActivity : Activity() {
         if (op == "research" || op == "summary") preview?.let { args.put("preview",it) }
         val remote = op in setOf("search","research","adopt","summary")
         if (remote) {
+            val sessionKey = if (op=="search") java.util.UUID.randomUUID().toString() else {
+                var root = page
+                var n = if (preview==null) id else -1
+                while (root.has("parent")) {
+                    n = root.getInt("parent")
+                    root = pages.getJSONObject(n)
+                }
+                root.optString("session").ifBlank {
+                    val identity = root.optJSONObject("origin")?.optString("key") ?: bookKey(root,n)
+                    val prefs = getSharedPreferences("sessions",MODE_PRIVATE)
+                    prefs.getString(identity,null) ?: java.util.UUID.randomUUID().toString().also {
+                        prefs.edit().putString(identity,it).apply()
+                    }
+                }
+            }
+            args.put("session",sessionKey)
             val search = op == "search" || op == "research"
             try {
                 val service = if (search && !args.has("searchMessage")) Service.SEARCH else Service.ANALYSIS
@@ -231,7 +248,7 @@ class ReaderActivity : Activity() {
                 } else {
                     val savedY = if (op == "import") scroll?.scrollY else null
                     state = result
-                    if (op != "read") preview = null
+                    if (op != "read") { preview = null; returnToSource = false }
                     if (op != "read") {
                         original = false
                         reading = true
@@ -311,6 +328,7 @@ class ReaderActivity : Activity() {
         }
         tabScroll = null
         feed.container = null; results.container = null
+        history.record(page,if (preview==null) id else -1)
         val child = page.has("parent")
         val bar = stack(true)
         bar.setPadding(dp(10),dp(4),dp(10),dp(4))
@@ -339,7 +357,9 @@ class ReaderActivity : Activity() {
             depth++
         }
         content.addView(label(if (original) "原始版本   /   只读" else
-            if (page.has("origin")) "知乎 · " + page.getJSONObject("origin").getString("kind") else
+            if (page.has("origin")) page.getJSONObject("origin").let {
+                if (it.getString("key").startsWith("web:")) "网页原文 · 提取正文" else "知乎 · "+it.getString("kind")
+            } else
             if (page.optBoolean("summary")) "文章摘要" else
             if (page.has("evidence")) (if (child) "联网研究   /   DeepSeek · 第 $depth 层" else "联网搜索   /   DeepSeek") else
             if (child) "研究笔记   /   第 $depth 层" else "我的书页",13,clay))
@@ -348,7 +368,7 @@ class ReaderActivity : Activity() {
             setPadding(0,dp(12),0,dp(18))
         })
         page.optJSONObject("origin")?.let { origin ->
-            content.addView(label(origin.getString("author")+"  ·  知乎原文 ↗",14,clay).apply {
+            content.addView(label(origin.getString("author")+"  ·  查看原文 ↗",14,clay).apply {
                 setPadding(0,0,0,dp(20))
                 setOnClickListener {
                     try { startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(origin.getString("url")))) }
@@ -363,12 +383,17 @@ class ReaderActivity : Activity() {
                 setPadding(0,0,0,dp(20))
             })
         }
-        val text = SpannableString(if (original) page.getString("original") else version.getString("text"))
+        val children = if (preview!=null || original) emptyList() else
+            (0 until pages.length()).filter { pages.getJSONObject(it).optInt("parent",-1)==id }
+                .map { it to pages.getJSONObject(it) }
+        val notes = ReadingNotes(if (original) page.getString("original") else version.getString("text"),
+            children,resources.displayMetrics.density)
+        val text = notes.display
         val source = version.optJSONObject("source")
         if (highlight && source != null) {
             val start = source.getInt("start")
-            text.setSpan(BackgroundColorSpan(Color.rgb(248,224,194)),start,
-                start+source.getInt("length"),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            text.setSpan(BackgroundColorSpan(Color.rgb(248,224,194)),notes.displayOffset(start),
+                notes.displayOffset(start+source.getInt("length")),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         val article = label(text,19).apply {
             typeface = Typeface.SERIF
@@ -376,6 +401,16 @@ class ReaderActivity : Activity() {
             setTextIsSelectable(true)
             highlightColor = Color.rgb(240,211,180)
             setTextClassifier(android.view.textclassifier.TextClassifier.NO_OP)
+        }
+        if (children.isNotEmpty()) {
+            var tapped: Int? = null
+            article.setOnTouchListener { _,event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    tapped = notes.childAt(article.getOffsetForPosition(event.x,event.y))
+                }
+                false
+            }
+            article.setOnClickListener { if (!article.hasSelection()) tapped?.let { open(it) } }
         }
         content.addView(article)
         val retry = action("图片加载失败 · 点此重试") {}
@@ -413,9 +448,7 @@ class ReaderActivity : Activity() {
             })
         }
         root.addView(foot)
-        val selectionBar = stack(true).apply { visibility = View.GONE }
-        root.addView(selectionBar)
-        article.customSelectionActionModeCallback = selectionMenu(article,child,foot,selectionBar)
+        article.customSelectionActionModeCallback = selectionMenu(article,child,notes)
         setContentView(root)
         page.optJSONObject("origin")?.let { sourceInfo ->
             article.post { renderImages(article,sourceInfo,retry) }
@@ -423,7 +456,7 @@ class ReaderActivity : Activity() {
         reader.post {
             val layout = article.layout
             if (highlight && source != null && layout != null) {
-                val line = layout.getLineForOffset(source.getInt("start"))
+                val line = layout.getLineForOffset(notes.displayOffset(source.getInt("start")))
                 reader.scrollTo(0,article.top + layout.getLineTop(line) - dp(90))
                 article.postDelayed({
                     val live = article.text as? Spannable ?: return@postDelayed
@@ -469,65 +502,78 @@ class ReaderActivity : Activity() {
         }
     }
 
-    internal fun selectionMenu(view: TextView, child: Boolean, normal: View, bar: LinearLayout) =
-        object : ActionMode.Callback {
-            private fun filter(menu: Menu) {
-                menu.clear()
-                menu.add(0,android.R.id.selectAll,0,"全选")
+    internal fun selectionMenu(view: TextView, child: Boolean, notes:ReadingNotes? = null) = object : ActionMode.Callback {
+        private fun actions(menu: Menu) {
+            menu.clear()
+            if (!original) {
+                menu.add(0,101,0,"深搜").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+                if (child) menu.add(0,102,1,"采纳选中")
             }
-            override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-                filter(menu)
-                bar.removeAllViews()
-                fun button(name: String, perform: (JSONObject)->Unit) {
-                    val control = action(name) {
-                        val a = minOf(view.selectionStart,view.selectionEnd)
-                        val b = maxOf(view.selectionStart,view.selectionEnd)
-                        if (a < 0 || b <= a) return@action
-                        val range = JSONObject().put("start",a).put("end",b)
-                        mode.finish()
-                        perform(range)
-                    }
-                    control.setPadding(dp(2),0,dp(2),0)
-                    bar.addView(control,LinearLayout.LayoutParams(0,-2,1f))
-                }
-                if (!original) {
-                    button("深搜") { ask(it) }
-                    if (child) button("采纳选中") { request("adopt",it) }
-                }
-                button("复制") {
-                    val clip = view.text.toString().substring(it.getInt("start"),it.getInt("end"))
-                    getSystemService(android.content.ClipboardManager::class.java)
-                        .setPrimaryClip(android.content.ClipData.newPlainText("Sift",clip))
-                }
-                normal.visibility = View.GONE
-                bar.visibility = View.VISIBLE
-                return true
-            }
-            override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
-                if (menu.size()==1 && menu.getItem(0).itemId==android.R.id.selectAll) return false
-                filter(menu)
-                return true
-            }
-            override fun onDestroyActionMode(mode: ActionMode) {
-                bar.visibility = View.GONE
-                bar.removeAllViews()
-                normal.visibility = View.VISIBLE
-            }
-            override fun onActionItemClicked(mode: ActionMode,item:MenuItem): Boolean {
-                if (item.itemId != android.R.id.selectAll) return false
-                return view.onTextContextMenuItem(android.R.id.selectAll)
-            }
+            menu.add(0,103,2,"复制")
+            menu.add(0,104,3,"全选")
         }
+        override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+            actions(menu)
+            return true
+        }
+        override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
+            if ((0 until menu.size()).map { menu.getItem(it).itemId } ==
+                (if (original) listOf(103,104) else if (child) listOf(101,102,103,104) else listOf(101,103,104))) return false
+            actions(menu)
+            return true
+        }
+        override fun onDestroyActionMode(mode: ActionMode) {}
+        override fun onActionItemClicked(mode: ActionMode,item:MenuItem): Boolean {
+            if (item.itemId == 104) return view.onTextContextMenuItem(android.R.id.selectAll)
+            val a = minOf(view.selectionStart,view.selectionEnd)
+            val b = maxOf(view.selectionStart,view.selectionEnd)
+            if (a < 0 || a >= b) return false
+            val from = notes?.sourceOffset(a) ?: a
+            val to = notes?.sourceOffset(b) ?: b
+            if (from==to && item.itemId!=103) {
+                message("点开说明后可以继续深搜")
+                return true
+            }
+            val range = JSONObject().put("start",from).put("end",to)
+            mode.finish()
+            when (item.itemId) {
+                101 -> ask(range)
+                102 -> request("adopt",range)
+                103 -> getSystemService(android.content.ClipboardManager::class.java)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("Sift",if (notes!=null && from<to) notes.body.substring(from,to) else view.text.toString().substring(a,b)))
+                else -> return false
+            }
+            return true
+        }
+    }
 
     private fun ask(range: JSONObject) {
         val whole = range.optBoolean("whole")
         val text = version.getString("text")
-        val focus = if (whole) page.getString("title") else text.substring(range.getInt("start"),range.getInt("end"))
+        val base = range.optInt("start",0) to range.optInt("end",text.length)
+        var selected = base
         val form = stack().apply { setPadding(dp(22),dp(14),dp(22),0) }
-        form.addView(label(focus,16,muted).apply {
-            maxLines = 4
-            ellipsize = android.text.TextUtils.TruncateAt.END
-        })
+        val quote = label(if (whole) page.getString("title") else text.substring(base.first,base.second),16,ink)
+        val excerpt = ScrollView(this).apply { addView(quote) }
+        form.addView(excerpt,-1,if (whole) -2 else dp(92))
+        if (!whole) {
+            val choices = stack(true)
+            for (name in listOf("原选区","整句","整段")) {
+                val button = action(name) {
+                    selected = if (name=="原选区") base else expandRange(text,base,name=="整段")
+                    quote.text = text.substring(selected.first,selected.second)
+                    excerpt.scrollTo(0,0)
+                    for (i in 0 until choices.childCount) {
+                        val option = choices.getChildAt(i) as TextView
+                        option.setTextColor(if (option.text==name) clay else muted)
+                        option.setTypeface(null,if (option.text==name) Typeface.BOLD else Typeface.NORMAL)
+                    }
+                }
+                choices.addView(button,LinearLayout.LayoutParams(0,-2,1f))
+            }
+            choices.getChildAt(0).performClick()
+            form.addView(choices)
+        }
         val prompt = EditText(this).apply {
             hint = if (whole) "想问这篇文章什么？" else "补充研究方向（可选）"
             minLines = 2
@@ -535,10 +581,12 @@ class ReaderActivity : Activity() {
             gravity = Gravity.TOP
         }
         form.addView(prompt)
-        AlertDialog.Builder(this).setTitle(if (whole) "全文提问" else "深搜选中内容").setView(form)
+        AlertDialog.Builder(this).setTitle(if (whole) "全文提问" else "深搜选中内容")
+            .setView(ScrollView(this).apply { addView(form) })
             .setNegativeButton("取消",null).setPositiveButton("开始深搜") { _,_ ->
                 val question = prompt.text.toString().trim()
-                request("research",range.put("question",question).put("taskLabel",question.ifBlank { focus }.take(30)))
+                range.put("start",selected.first).put("end",selected.second)
+                request("research",range.put("question",question).put("taskLabel",question.ifBlank { quote.text.toString() }.take(30)))
             }.show()
     }
     private val zhihu by lazy { ZhihuSession(this) }
@@ -699,26 +747,58 @@ class ReaderActivity : Activity() {
         }
     }
 
+    private var returnToSource = false
+    private fun readSource(entry:JSONObject) {
+        if (busy || opening?.isActive==true) return
+        val url = entry.getString("url")
+        val saved = (0 until pages.length()).firstOrNull {
+            pages.getJSONObject(it).optJSONObject("origin")?.optString("key")=="web:$url"
+        }
+        if (saved!=null) { open(saved); return }
+        val dialog = AlertDialog.Builder(this).setMessage("正在读取原始网页…")
+            .setNegativeButton("取消") { _,_ -> opening?.cancel() }.setCancelable(false).show()
+        opening = scope.launch {
+            try {
+                val data = withContext(Dispatchers.IO) { WebSource.load(entry) }
+                savePosition()
+                returnToSource = reading
+                preview = data
+                original = false
+                reading = true
+                render()
+            } catch (e:CancellationException) { throw e }
+            catch (_:Exception) {
+                AlertDialog.Builder(this@ReaderActivity).setTitle("无法提取网页正文")
+                    .setMessage(entry.optString("snippet").ifBlank { "仅有来源链接" })
+                    .setPositiveButton("打开原始网页") { _,_ ->
+                        try { startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url))) }
+                        catch (_:Exception) { message("无法打开链接") }
+                    }.setNegativeButton("关闭",null).show()
+            } finally { dialog.dismiss() }
+        }
+    }
+
     private fun showSources(notes: JSONObject) {
         val refs = notes.getJSONArray("sources")
         val list = stack().apply { setPadding(dp(22),dp(10),dp(22),dp(16)) }
-        list.addView(label(notes.getString("summary"),16))
+        val dialog = AlertDialog.Builder(this).setTitle("原始来源")
+            .setView(ScrollView(this).apply { addView(list) }).setPositiveButton("关闭",null).create()
         for (i in 0 until refs.length()) {
             val entry = refs.getJSONObject(i)
-            val uri = android.net.Uri.parse(entry.getString("url"))
+            val uri = Uri.parse(entry.getString("url"))
             val host = uri.host ?: continue
             if (uri.scheme !in listOf("https","http") || uri.userInfo != null) continue
-            list.addView(action(entry.optString("title").ifBlank { host }) {
-                try {
-                    startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,uri)
-                        .addCategory(android.content.Intent.CATEGORY_BROWSABLE))
-                } catch (_: Exception) { message("无法打开外部链接") }
-            })
+            val snippet = entry.optString("snippet")
             list.addView(label(host+"  "+entry.optString("published").take(10),13,muted))
-            if (entry.optString("snippet").isNotBlank()) list.addView(label(entry.getString("snippet"),15))
+            list.addView(action(entry.optString("title").ifBlank { host }) {
+                dialog.dismiss()
+                readSource(entry)
+            })
+            list.addView(label(if (snippet.isBlank()) "仅链接" else "检索摘录 · $snippet",15,muted)
+                .apply { setPadding(0,0,0,dp(16)) })
+            list.addView(rule(),-1,1)
         }
-        AlertDialog.Builder(this).setTitle("搜索摘要与原始来源")
-            .setView(ScrollView(this).apply { addView(list) }).setPositiveButton("关闭",null).show()
+        dialog.show()
     }
 
     private fun edit(create: Boolean) {
@@ -741,6 +821,12 @@ class ReaderActivity : Activity() {
     }
     private fun switchTab(next: Tab) {
         if (busy) return
+        if (returnToSource && preview != null) {
+            returnToSource = false
+            preview = null
+            render()
+            return
+        }
         savePosition()
         scroll = null
         original = false
@@ -831,7 +917,7 @@ class ReaderActivity : Activity() {
                     for (index in roots) {
                         val item = pages.getJSONObject(index)
                         val current = item.getJSONArray("versions").getJSONObject(item.getInt("head"))
-                        val source = item.optJSONObject("origin")?.optString("author")?.let { "知乎 · $it" }
+                        val source = item.optJSONObject("origin")?.optString("author")
                             ?: if (item.has("evidence")) "联网研究" else "书页"
                         val excerpt = current.getString("text").take(100).replace('\n',' ')
                         row(item.getString("title"),"$source　$excerpt") { open(index) }
@@ -892,6 +978,7 @@ class ReaderActivity : Activity() {
                     startActivityForResult(Intent(this,ZhihuActivity::class.java),61)
                 }
                 content.addView(label("联网深搜会发送选区和上下文，全文问题和摘要会发送全文。采纳时只发送选中材料及目标段落。密钥保存在本机，按任务指定或跟随渠道默认路由。",13,muted).apply { setPadding(0,dp(14),0,0) })
+                row("阅读历史","最近阅读的书页和临时文章") { historyDialog() }
                 section("关于 Sift")
                 val installed = packageManager.getPackageInfo(packageName,0).versionName
                 row("检查更新","当前版本 $installed  ·  前往 GitHub Releases") { openLatestRelease() }
@@ -942,6 +1029,45 @@ class ReaderActivity : Activity() {
                         .setPrimaryClip(android.content.ClipData.newPlainText("Sift Release", url))
                 }.setNegativeButton("关闭",null).show()
         }
+    }
+
+    private fun historyDialog() {
+        val entries = history.list()
+        if (entries.isEmpty()) { message("还没有阅读记录"); return }
+        val list = stack()
+        val dialog = AlertDialog.Builder(this).setTitle("阅读历史")
+            .setView(ScrollView(this).apply { addView(list) })
+            .setPositiveButton("完成",null).setNegativeButton("清空历史") { _,_ ->
+                AlertDialog.Builder(this).setMessage("清空全部阅读记录？书库和探索树会保留。")
+                    .setPositiveButton("清空") { _,_ -> history.clear() }.setNegativeButton("取消",null).show()
+            }.create()
+        for (entry in entries) {
+            val key = entry.getString("key")
+            val index = (0 until pages.length()).firstOrNull {
+                val p = pages.getJSONObject(it)
+                (p.optJSONObject("origin")?.optString("key") ?: bookKey(p,it))==key
+            }
+            val line = stack(true).apply { setPadding(dp(22),dp(12),dp(10),dp(12)) }
+            val copy = stack()
+            val title = entry.getString("title")
+            copy.addView(label(title,17))
+            val time = java.text.DateFormat.getDateTimeInstance(3,3).format(java.util.Date(entry.getLong("time")))
+            copy.addView(label(time+if (index!=null) " · 已入库" else " · 历史记录",13,muted))
+            copy.setOnClickListener {
+                dialog.dismiss()
+                if (index!=null) open(index)
+                else if (key.startsWith("zhihu:")) {
+                    val parts = key.split(":")
+                    val question = entry.optString("url").substringAfter("/question/","").substringBefore("/")
+                    readZhihu(ZhihuCard(parts[1],parts[2],title,entry.optString("author"),"",null,question,0))
+                } else if (key.startsWith("web:")) readSource(entry)
+                else message("该书页已删除")
+            }
+            line.addView(copy,LinearLayout.LayoutParams(0,-2,1f))
+            line.addView(action("移除") { history.remove(key); list.removeView(line); if (list.childCount==0) dialog.dismiss() })
+            list.addView(line)
+        }
+        dialog.show()
     }
 
     private fun scrollKey(source:Boolean):String {
@@ -1001,4 +1127,22 @@ class ReaderActivity : Activity() {
             open(order[n])
         }.setPositiveButton("新建书页") { _,_ -> edit(true) }.show()
     }
+}
+
+internal fun expandRange(text:String, selection:Pair<Int,Int>, paragraph:Boolean):Pair<Int,Int> {
+    val (a,b) = selection
+    var start: Int
+    var end: Int
+    if (paragraph) {
+        start = text.lastIndexOf('\n',a-1)+1
+        end = text.indexOf('\n',b).let { if (it<0) text.length else it }
+    } else {
+        val sentences = android.icu.text.BreakIterator.getSentenceInstance(java.util.Locale.CHINESE)
+        sentences.setText(text)
+        start = sentences.preceding(a+1).coerceAtLeast(0)
+        end = sentences.following(b-1).let { if (it<0) text.length else it }
+    }
+    while (start<a && text[start].isWhitespace()) start++
+    while (end>b && text[end-1].isWhitespace()) end--
+    return start to end
 }

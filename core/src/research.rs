@@ -6,13 +6,20 @@ fn list(v: &Value) -> impl Iterator<Item=&Value> {
 
 // Only the provider's tool metadata may become an external link.
 fn evidence(message: &Value) -> Result<Value> {
-    let mut items = Vec::new();
+    let mut items: Vec<Value> = Vec::new();
     let mut searched = false;
     let mut save = |v: &Value| {
         let link = v["url"].as_str().unwrap_or("").trim();
         if !link.starts_with("https://") && !link.starts_with("http://") { return; }
-        if items.len() >= 20 || items.iter().any(|i: &Value| i["url"] == link) { return; }
+
         let field = |k:&str| v[k].as_str().unwrap_or("").chars().take(600).collect::<String>();
+        if let Some(old) = items.iter_mut().find(|i| i["url"]==link) {
+            for (key,source) in [("title","title"),("snippet","snippet"),("published","published_at")] {
+                if old[key] == "" { old[key] = json!(field(source)); }
+            }
+            return;
+        }
+        if items.len() >= 20 { return; }
         items.push(json!({"url":link,"title":field("title"),"snippet":field("snippet"),
             "published":field("published_at")}));
     };
@@ -88,7 +95,19 @@ pub(super) fn plan(state:&Value, req:&Value) -> Result<Value> {
         let (part,end) = selection(text,req)?;
         let before:String=text[..end-part.len()].chars().rev().take(350).collect::<Vec<_>>().into_iter().rev().collect();
         let after:String=text[end..].chars().take(350).collect();
-        json!({"title":p["title"],"before":before,"focus":part,"after":after,"question":question})
+        let mut related = Vec::new();
+        let mut node = p;
+        while node["parent"].is_number() && related.len()<3 {
+            related.push(json!({"topic":node["title"],"answer":body(node).chars().take(260).collect::<String>()}));
+            node = &pages[node["parent"].as_u64().unwrap() as usize];
+        }
+        for child in pages.as_array().unwrap().iter().rev() {
+            if related.len()>=4 { break; }
+            if child["parent"]==state["current"] && child["quote"]==part {
+                related.push(json!({"topic":child["title"],"answer":body(child).chars().take(260).collect::<String>()}));
+            }
+        }
+        json!({"title":p["title"],"before":before,"focus":part,"after":after,"question":question,"priorDiscussion":related})
     };
     if !req["searchMessage"].is_null() {
         let notes = evidence(&req["searchMessage"])?;
