@@ -513,7 +513,7 @@ class ReaderActivity : Activity() {
         pages.getJSONObject(it).optJSONObject("origin")?.optString("key") == item.key
     } ?: -1
 
-    private fun readZhihu(item:ZhihuCard) {
+    private fun readZhihu(item:ZhihuCard, visible:JSONObject? = null) {
         if (busy || opening?.isActive == true) return
         val saved = savedIndex(item)
         if (saved >= 0) { open(saved); return }
@@ -521,7 +521,7 @@ class ReaderActivity : Activity() {
             .setNegativeButton("取消") { _,_ -> opening?.cancel() }.setCancelable(false).show()
         opening = scope.launch {
             try {
-                val detail = item.supplied ?: zhihu.fetch(item.detail)
+                val detail = visible ?: item.supplied ?: zhihu.fetch(item.detail)
                 val data = withContext(Dispatchers.Default) { ZhihuFeed.article(item,detail) }
                 tabScroll?.let { offsets[tab] = it.scrollY }
                 preview = data
@@ -540,9 +540,9 @@ class ReaderActivity : Activity() {
         AlertDialog.Builder(this).setTitle("未能打开知乎"+item.kind)
             .setMessage(explanation+"\n\n"+item.title)
             .setNegativeButton("返回",null)
-            .setPositiveButton("查看原文") { _,_ ->
-                try { startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(item.canonical))) }
-                catch (_:Exception) { message("无法打开来源") }
+            .setPositiveButton("打开知乎原文") { _,_ ->
+                pendingCard = item
+                startActivityForResult(Intent(this,ZhihuActivity::class.java).putExtra("article",item.canonical),63)
             }.apply {
                 if (verify) setNeutralButton("验证后重试") { _,_ ->
                     pendingCard = item
@@ -555,6 +555,14 @@ class ReaderActivity : Activity() {
     @Deprecated("Activity result")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
+        if (requestCode == 63) {
+            val item = pendingCard
+            pendingCard = null
+            val body = data?.getStringExtra("body")
+            if (resultCode == RESULT_OK && item != null && !body.isNullOrBlank()) {
+                readZhihu(item,JSONObject().put("id",item.id).put("type",item.type).put("content",body))
+            }
+        }
         if (requestCode == 62) {
             val item = pendingCard
             pendingCard = null

@@ -1,6 +1,10 @@
 package app.sift.reader
 
 import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import org.json.JSONObject
+import org.json.JSONTokener
 import android.app.AlertDialog
 import android.graphics.Color
 import android.os.Bundle
@@ -20,6 +24,8 @@ class ZhihuActivity : Activity() {
     private var ready = false
     private var closing = false
     private var loggingIn = false
+    private val articleUrl by lazy { intent.getStringExtra("article")?.takeIf { ZhihuSite.allowed(Uri.parse(it)) } }
+    private var resultBody: String? = null
 
     private fun dp(n: Int) = (resources.displayMetrics.density*n).toInt()
     private fun toolbarButton(title: String, action: ()->Unit) = TextView(this).apply {
@@ -50,8 +56,9 @@ class ZhihuActivity : Activity() {
         browser = WebView(this)
         root.addView(browser,LinearLayout.LayoutParams(-1,0,1f))
         val foot = LinearLayout(this).apply { gravity = Gravity.CENTER }
-        foot.addView(toolbarButton("完成登录并返回深搜") { close(false) })
-        foot.addView(toolbarButton("刷新") { browser.reload(); verify() })
+        if (articleUrl == null) foot.addView(toolbarButton("完成登录并返回深搜") { close(false) })
+        else foot.addView(toolbarButton("在深搜阅读可见正文") { importVisible() })
+        foot.addView(toolbarButton("刷新") { browser.reload(); if (articleUrl == null) verify() })
         root.addView(foot)
         setContentView(root)
         browser.settings.apply {
@@ -73,6 +80,10 @@ class ZhihuActivity : Activity() {
                 val uri = android.net.Uri.parse(url)
                 if (!ZhihuSite.allowed(uri)) return
                 scope.launch { session.flush() }
+                if (articleUrl != null) {
+                    status.text = "知乎原文"
+                    return
+                }
                 if (uri.path?.startsWith("/signin") == true) {
                     loggingIn = true
                     status.text = "请在知乎登录"
@@ -89,7 +100,9 @@ class ZhihuActivity : Activity() {
             try {
                 session.resume()
                 ready = true
-                if (intent.getBooleanExtra("verify",false) || CookieManager.getInstance().getCookie(ZhihuSite.HOME).isNullOrEmpty()) {
+                val url = articleUrl
+                if (url != null) browser.loadUrl(url)
+                else if (intent.getBooleanExtra("verify",false) || CookieManager.getInstance().getCookie(ZhihuSite.HOME).isNullOrEmpty()) {
                     navigate(ZhihuSite.LOGIN)
                 } else {
                     verify()
@@ -103,6 +116,21 @@ class ZhihuActivity : Activity() {
                     .setMessage("可以返回深搜，或清除本机知乎登录后重新登录。")
                     .setNegativeButton("返回") { _,_ -> finish() }
                     .setPositiveButton("清除登录") { _,_ -> close(true) }.setCancelable(false).show()
+            }
+        }
+    }
+
+    private fun importVisible() {
+        val url = articleUrl ?: return
+        val script = visibleArticleScript(url)
+        browser.evaluateJavascript(script) { raw ->
+            if (closing || isDestroyed) return@evaluateJavascript
+            val body = runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull()
+            if (body.isNullOrBlank()) {
+                Toast.makeText(this,"没有识别到可阅读正文，请确认已登录并展开当前原文。",Toast.LENGTH_LONG).show()
+            } else {
+                resultBody = body
+                close(false)
             }
         }
     }
@@ -163,7 +191,7 @@ class ZhihuActivity : Activity() {
     private fun close(logout: Boolean) {
         if (closing) return
         closing = true
-        setResult(if (logout) RESULT_CANCELED else RESULT_OK)
+        setResult(if (logout) RESULT_CANCELED else RESULT_OK, Intent().putExtra("body",resultBody))
         checking?.cancel()
         status.text = if (logout) "正在清除…" else "正在保存…"
         browser.stopLoading()
@@ -200,4 +228,39 @@ class ZhihuActivity : Activity() {
         dispose()
         super.onDestroy()
     }
+}
+
+internal fun visibleArticleScript(url: String):String {
+        val expected = JSONObject.quote(url)
+        return """
+            (() => {
+              if (location.origin + location.pathname.replace(/\/$/, '') !== $expected) return null;
+              const article = location.hostname === 'zhuanlan.zhihu.com';
+              const nodes = document.querySelectorAll(article
+                ? '.Post-RichText, .Post-RichTextContainer .RichText, article .RichText'
+                : '.AnswerItem .RichContent-inner, .AnswerItem .RichText.ztext');
+              const visible = el => el.getClientRects().length && el.getBoundingClientRect().height > 0 &&
+                !el.closest('[hidden],[aria-hidden=true],.is-collapsed') &&
+                getComputedStyle(el).visibility === 'visible';
+              const root = Array.from(nodes).find(el => {
+                if (!visible(el)) return false;
+                if (article) return true;
+                const answer = el.closest('.AnswerItem');
+                const id = location.pathname.split('/').pop();
+                const link = answer.querySelector('meta[itemprop="url"],a[href*="/answer/"]');
+                if (link) return (link.href || link.content || '').split('?')[0].endsWith('/'+id);
+                return document.querySelectorAll('.AnswerItem').length===1 ||
+                  (answer.getAttribute('data-zop') || '').includes(id);
+              });
+              if (!root || !root.innerText.trim()) return null;
+              const esc = s => s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+              const blocks = Array.from(root.children).filter(visible);
+              const result = (blocks.length ? blocks : [root]).map(el => {
+                const images = el.matches('img') ? [el] : Array.from(el.querySelectorAll('img'));
+                return '<p>'+esc(el.innerText || '')+'</p>' + images.filter(visible).map(img =>
+                  '<img src="'+esc(img.currentSrc || img.src).replace(/"/g,'&quot;')+'">').join('');
+              }).join('');
+              return result.length < 110000 ? result : null;
+            })()
+        """.trimIndent()
 }

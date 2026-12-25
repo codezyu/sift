@@ -7,6 +7,43 @@ import org.junit.Test
 import java.io.File
 
 class SourceTest {
+    @Test fun officialPageShowsOnlyMatchingVisibleBody() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val result = java.util.concurrent.CompletableFuture<String>()
+        val url = "https://www.zhihu.com/question/123/answer/456"
+        instrumentation.runOnMainSync {
+            val web = android.webkit.WebView(instrumentation.targetContext)
+            web.settings.javaScriptEnabled = true
+            web.webViewClient = object : android.webkit.WebViewClient() {
+                override fun onPageFinished(view:android.webkit.WebView, loaded:String) {
+                    web.measure(1080 or android.view.View.MeasureSpec.EXACTLY,1800 or android.view.View.MeasureSpec.EXACTLY)
+                    web.layout(0,0,1080,1800)
+                    web.evaluateJavascript(visibleArticleScript(url)) {
+                        result.complete(it)
+                        web.post { web.destroy() }
+                    }
+                }
+            }
+            val html = """<div class="AnswerItem"><meta itemprop="url" content="$url">
+                <div class="RichContent-inner"><p>visible-text</p><p hidden>hidden-text</p></div></div>
+                <div class="AnswerItem"><meta itemprop="url" content="https://www.zhihu.com/question/123/answer/999">
+                <div class="RichContent-inner">wrong-answer</div></div>"""
+            web.loadDataWithBaseURL(url,html,"text/html","UTF-8",null)
+        }
+        val html = result.get(12,java.util.concurrent.TimeUnit.SECONDS)
+        check("visible-text" in html && "hidden-text" !in html && "wrong-answer" !in html)
+    }
+
+    @Test fun noscriptImagePreservedWithoutDuplication() {
+        val obj = JSONObject("""{"type":"article","title":"图片","id":12}""")
+        val card = ZhihuFeed.cards(JSONObject().put("data",org.json.JSONArray().put(obj))).single()
+        val fallback = "<noscript><img data-thumbnail='https://pic.zhimg.com/small.jpg'></noscript>"
+        obj.put("content","<p>段落</p>"+fallback+"<img data-actualsrc='https://pic.zhimg.com/big.jpg'><p>段落</p>"+fallback)
+        val origin = ZhihuFeed.article(card,obj).getJSONObject("origin")
+        check(origin.getJSONArray("images").length()==2)
+        check(origin.getJSONArray("alternatives").getJSONArray(0).getString(0).endsWith("small.jpg"))
+    }
+
     @Test fun distinguishDetailLimitAndFullFeedBody() {
         val target = JSONObject("""{"type":"article","id":34,"title":"文章","excerpt":"摘要","content":"<p>摘要与全文</p>","is_truncated":false}""")
         fun card() = ZhihuFeed.cards(JSONObject().put("data",org.json.JSONArray().put(target))).single()
