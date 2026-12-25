@@ -14,7 +14,7 @@ class ResearchWorker(context: Context, params: WorkerParameters) : CoroutineWork
         const val TAG = "sift-research"
         fun file(context: Context, id: String) = File(context.noBackupFilesDir,"research-$id.json")
         fun tag(context:Context, source:JSONObject) {
-            if (ApiKeys(context).pool(Service.ANALYSIS).names.isEmpty()) return
+            if (ApiKeys.shared(context).pool(Service.ANALYSIS).names.isEmpty()) return
             queue(context,source.put("op","tags").put("taskLabel","自动标签"))
         }
         fun queue(context: Context, args: JSONObject) {
@@ -59,7 +59,7 @@ class ResearchWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 return@withContext Result.failure(workDataOf("error" to "任务曾中断，请确认后再试，避免重复计费。"))
             }
             val args = JSONObject(input.readText()).put("compact",true)
-            val transport = ModelTransport(ApiKeys(applicationContext))
+            val transport = ModelTransport(ApiKeys.shared(applicationContext))
             val job = currentCoroutineContext().job
             val client = ResearchClient(path,transport::post)
             val result = client.execute(args) { phase ->

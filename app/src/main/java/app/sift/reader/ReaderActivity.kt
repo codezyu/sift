@@ -50,7 +50,7 @@ class ReaderActivity : Activity() {
     private var busy = false
     private var positionKey = ""
     private val history by lazy { ReadingHistory(this) }
-    private val keys by lazy { ApiKeys(this) }
+    private val keys by lazy { ApiKeys.shared(this) }
 
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
     private fun stack(horizontal: Boolean = false) = LinearLayout(this).apply {
@@ -906,7 +906,11 @@ class ReaderActivity : Activity() {
         tab = next
         getSystemService(android.view.inputmethod.InputMethodManager::class.java)
             .hideSoftInputFromWindow(window.decorView.windowToken,0)
-        if (visibleTasks.any { it.state==WorkInfo.State.SUCCEEDED }) request("read") else render()
+        val refresh = visibleTasks.any { it.state==WorkInfo.State.SUCCEEDED } ||
+            (tab==Tab.LIBRARY && jobs.value.orEmpty().any {
+                "op:tags" in it.tags && it.state==WorkInfo.State.SUCCEEDED && !dismissed.contains(it.id.toString())
+            })
+        if (refresh) request("read") else render()
     }
 
     private fun renderTabs(root: LinearLayout) {
@@ -1195,7 +1199,7 @@ class ReaderActivity : Activity() {
         return (0 until array.length()).map { array.getString(it) }
     }
 
-    private fun allTags()=(0 until pages.length()).flatMap { tagsOf(pages.getJSONObject(it)) }.distinct().sorted()
+    private fun allTags()=(0 until pages.length()).filterNot { pages.getJSONObject(it).has("parent") }.flatMap { tagsOf(pages.getJSONObject(it)) }.distinct().sorted()
 
     private fun tagDialog(adding:Boolean) {
         val form=stack().apply { setPadding(dp(22),dp(12),dp(22),0) }
@@ -1232,7 +1236,10 @@ class ReaderActivity : Activity() {
     }
 
     private fun menu() {
-        AlertDialog.Builder(this).setItems(arrayOf("新建书页","查看原始版本","版本历史","探索树","生成文章摘要","删除书页",if (positions.getBoolean("highlight",true)) "隐藏融合标记" else "显示融合标记","编辑标签")) { _,i ->
+        val items = mutableListOf("新建书页","查看原始版本","版本历史","探索树","生成文章摘要","删除书页",
+            if (positions.getBoolean("highlight",true)) "隐藏融合标记" else "显示融合标记")
+        if (!page.has("parent")) items.add("编辑标签")
+        AlertDialog.Builder(this).setItems(items.toTypedArray()) { _,i ->
             when (i) {
                 0 -> edit(true)
                 1 -> { savePosition(); original = true; render() }

@@ -488,6 +488,16 @@ mod tests {
     }
 
     #[test]
+    fn automatic_tags_are_separate_from_text() {
+        let mut db=Connection::open_in_memory().unwrap();
+        run(&mut db,&json!({"op":"new","epoch":0,"text":"自然语言处理"})).unwrap();
+        let result=run(&mut db,&json!({"op":"tags","sourceKey":"revision:0","sourceVersion":0,"taskId":"tags",
+            "analysis":{"content":"[\"语言\",\"AI\",\"AI\",\"技术\",\"多余\"]"}})).unwrap();
+        assert_eq!(result["pages"][0]["tags"],json!(["语言","AI","技术"]));
+        assert_eq!(result["pages"][0]["head"],0);
+    }
+
+    #[test]
     fn manual_tags_win_over_late_ai() {
         let mut db=Connection::open_in_memory().unwrap();
         run(&mut db,&json!({"op":"new","epoch":0,"text":"原文"})).unwrap();

@@ -18,7 +18,13 @@ import javax.net.ssl.HttpsURLConnection
 
 class ReaderError(val explanation: String) : Exception(explanation)
 
-class ApiKeys(context: Context) {
+class ApiKeys private constructor(context: Context) {
+    companion object {
+        @Volatile private var instance: ApiKeys? = null
+        fun shared(context:Context):ApiKeys = instance ?: synchronized(this) {
+            instance ?: ApiKeys(context.applicationContext).also { instance=it }
+        }
+    }
     private val prefs = context.getSharedPreferences("providers", Context.MODE_PRIVATE)
 
     private fun key(): SecretKey {
