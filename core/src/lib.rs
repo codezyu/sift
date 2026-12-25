@@ -193,6 +193,9 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
                 if text.is_empty() { return Err("未获取到正文".into()); }
                 let mut root = page(title,text);
                 root["origin"] = source.clone();
+                if req["approved"].as_array().is_some_and(|v| !v.is_empty()) {
+                    root["comments"]=req["approved"].clone();
+                }
                 root["tags"] = labels(&req["tags"]);
                 pages.push(root);
                 pages.len()-1
@@ -260,6 +263,17 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
             stack.pop().ok_or("没有可撤销的摘要")?;
             id
         }
+        "commentMerge" => {
+            let p=&pages[id];
+            let approved=p["comments"].as_array().filter(|v| !v.is_empty()).ok_or("没有已采纳评论")?;
+            let excerpt=approved.iter().filter_map(|v| v["text"].as_str()).collect::<Vec<_>>().join("\n\n");
+            let addition=format!("\n\n读者讨论\n\n{}",research::answer(&req["analysis"])?);
+            let source=json!({"start":body(p).encode_utf16().count(),"length":addition.encode_utf16().count(),
+                "excerpt":excerpt,"comments":true});
+            let text=format!("{}{}",body(p),addition);
+            revise(&mut pages[id],&text,source);
+            id
+        }
         "adopt" => {
             let p = &pages[id];
             let parent = p["parent"].as_u64().ok_or("没有上页")? as usize;
@@ -304,7 +318,7 @@ fn run(db: &mut Connection, req: &Value) -> Result<Value> {
     let epoch = state["epoch"].clone();
     let old_count = state["pages"].as_array().unwrap().len();
     if let Some(task) = background {
-        if !matches!(req["op"].as_str(), Some("search" | "research" | "summary" | "adopt" | "tags")) {
+        if !matches!(req["op"].as_str(), Some("search" | "research" | "summary" | "adopt" | "tags" | "commentMerge")) {
             return Err("不支持后台修改正文".into());
         }
         let pages = state["pages"].as_array().unwrap();
@@ -348,7 +362,7 @@ fn run(db: &mut Connection, req: &Value) -> Result<Value> {
         let index = state["current"].as_u64().unwrap() as usize;
         if req["op"]=="tags" {
             state["pages"][index]["tagTask"] = json!(task);
-        } else if req["op"]=="adopt" {
+        } else if matches!(req["op"].as_str(),Some("adopt"|"commentMerge")) {
             let version = head(&state["pages"][index]);
             state["pages"][index]["versions"][version]["taskId"]=json!(task);
         } else {
@@ -367,7 +381,8 @@ fn run(db: &mut Connection, req: &Value) -> Result<Value> {
     tx.commit()?;
     if background.is_some() && req["compact"]==true {
         let tag = state["pages"].as_array().unwrap().iter().skip(old_count)
-            .find(|p| p["parent"].is_null()).map(|p|json!({"sourceKey":p["scrollKey"],"sourceVersion":p["head"]}));
+            .find(|p| p["parent"].is_null()).map(|p|json!({"sourceKey":p["scrollKey"],"sourceVersion":p["head"],
+                "merge":p["comments"].is_array()}));
         return Ok(json!({"saved":true,"tag":tag}));
     }
     Ok(state)
@@ -494,6 +509,22 @@ mod tests {
         assert!(apply(&mut s,&req).is_err());
         apply(&mut s,&json!({"op":"undo","epoch":2})).unwrap();
         assert_eq!(body(&s["pages"][0]),"原文");
+    }
+
+    #[test]
+    fn only_approved_comments_enter_versions() {
+        let mut db=Connection::open_in_memory().unwrap();
+        let root=run(&mut db,&json!({"op":"import","epoch":0,"origin":{"key":"zhihu:answer:1"},
+            "title":"标题","text":"原文","approved":[{"text":"已选观点"}],"unapproved":"未选内容"})).unwrap();
+        assert!(!root.to_string().contains("未选内容"));
+        let mut task=json!({"op":"commentMerge","taskId":"job","sourceKey":"revision:0","sourceVersion":0,"plan":true});
+        let plan=run(&mut db,&task).unwrap();
+        assert!(plan.to_string().contains("已选观点"));
+        task["plan"]=json!(false);
+        task["analysis"]=json!({"content":"读者观点"});
+        let result=run(&mut db,&task).unwrap();
+        assert!(body(&result["pages"][0]).contains("读者观点"));
+        assert_eq!(result["pages"][0]["original"],"原文");
     }
 
     #[test]

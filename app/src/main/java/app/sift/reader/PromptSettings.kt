@@ -8,11 +8,12 @@ import org.json.JSONObject
 
 object PromptSettings {
     private val labels = linkedMapOf("common" to "通用写作风格","search" to "联网深搜","direct" to "直接解答",
-        "analysis" to "研究分析","summary" to "文章摘要","merge" to "采纳融合","tags" to "自动标签")
+        "analysis" to "研究分析","comments" to "评论归纳","commentMerge" to "评论融合","summary" to "文章摘要","merge" to "采纳融合","tags" to "自动标签")
     private fun prefs(ctx:Context) = ctx.getSharedPreferences("model-prompts",Context.MODE_PRIVATE)
     fun snapshot(ctx:Context,args:JSONObject):JSONObject {
         val names = when {
             args.optBoolean("direct") -> listOf("direct")
+            args.getString("op")=="commentMerge" -> listOf("commentMerge")
             args.getString("op")=="adopt" -> listOf("merge")
             args.getString("op") in listOf("tags","summary") -> listOf(args.getString("op"))
             else -> listOf("search","analysis")
@@ -21,6 +22,8 @@ object PromptSettings {
             for (name in names+"common") prefs(ctx).getString(name,null)?.let { put(name,it) }
         }
     }
+    fun text(ctx:Context, key:String):String = prefs(ctx).getString(key,null)
+        ?: JSONObject(ctx.assets.open("defaults.json").bufferedReader().use { it.readText() }).getString(key)
     fun show(ctx:Activity) {
         val defaults = JSONObject(ctx.assets.open("defaults.json").bufferedReader().use { it.readText() })
         val prefs = prefs(ctx)

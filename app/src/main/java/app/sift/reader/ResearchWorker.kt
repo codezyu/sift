@@ -15,6 +15,9 @@ class ResearchWorker(context: Context, params: WorkerParameters) : CoroutineWork
         fun file(context: Context, id: String) = File(context.noBackupFilesDir,"research-$id.json")
         fun tag(context:Context, source:JSONObject) {
             if (ApiKeys.shared(context).pool(Service.ANALYSIS).names.isEmpty()) return
+            if (source.optBoolean("merge")) queue(context,JSONObject(source.toString())
+                .put("op","commentMerge").put("taskLabel","融合采纳的评论"))
+            if (source.optBoolean("manual")) return
             queue(context,source.put("op","tags").put("taskLabel","自动标签"))
         }
         fun queue(context: Context, args: JSONObject) {

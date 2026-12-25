@@ -203,7 +203,10 @@ class ReaderActivity : Activity() {
             }
         }
         if (busy) return
-        if (op == "research" || op == "summary") preview?.let { args.put("preview",it) }
+        if (op == "research" || op == "summary") preview?.let {
+            args.put("preview",JSONObject(it.toString()).put("approved",comments.approved()))
+        }
+        if (op=="import") args.put("approved",comments.approved())
         val remote = op in setOf("search","research","adopt","summary")
         if (remote) {
             val sessionKey = if (op=="search") java.util.UUID.randomUUID().toString() else {
@@ -263,7 +266,7 @@ class ReaderActivity : Activity() {
                 } else {
                     val savedY = if (op == "import") scroll?.scrollY else null
                     state = result
-                    if (op != "read") { preview = null; returnToSource = false }
+                    if (op != "read") { if (preview!=null) comments.clear(); preview = null; returnToSource = false }
                     if (op != "read") {
                         original = false
                         reading = true
@@ -276,9 +279,11 @@ class ReaderActivity : Activity() {
                         message("已删除")
                     }
                     if (pages.length() == 0) reading = false
-                    if (op in setOf("import","new","tags") && tagsOf(page).isEmpty()) {
+                    val mergeComments = op=="import" && args.optJSONArray("approved")?.length()?.let { it>0 } == true
+                    if (op in setOf("import","new","tags") && (tagsOf(page).isEmpty() || mergeComments)) {
                         runCatching { ResearchWorker.tag(this@ReaderActivity,JSONObject()
-                            .put("sourceKey",bookKey(page,id)).put("sourceVersion",page.getInt("head"))) }
+                            .put("sourceKey",bookKey(page,id)).put("sourceVersion",page.getInt("head"))
+                            .put("merge",mergeComments).put("manual",tagsOf(page).isNotEmpty())) }
                     }
                     if (savedY != null) {
                         positions.edit().putInt(scrollKey(false),savedY).apply()
@@ -387,6 +392,12 @@ class ReaderActivity : Activity() {
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 setPadding(0,0,0,dp(20))
             })
+        }
+        if (!original && (page.has("comments") || (preview!=null &&
+                page.optJSONObject("origin")?.optString("key")?.startsWith("zhihu:")==true))) {
+            val button = action("查看评论") { comments.show() }
+            comments.bind(button,page.optJSONArray("comments"))
+            content.addView(button)
         }
         val abstracts = page.optJSONArray("abstracts")
         if (!original && abstracts!=null && abstracts.length()>0) {
@@ -528,7 +539,10 @@ class ReaderActivity : Activity() {
         part("本次采纳的内容",source.getString("excerpt"))
         AlertDialog.Builder(this).setTitle("本次融合")
             .setView(ScrollView(this).apply { addView(form) })
-            .setPositiveButton("查看研究页") { _,_ -> open(source.getInt("page")) }
+            .apply {
+                if (source.has("page")) setPositiveButton("查看研究页") { _,_ -> open(source.getInt("page")) }
+                else setPositiveButton("查看采纳评论") { _,_ -> comments.show() }
+            }
             .setNeutralButton("撤销本次融合") { _,_ -> request("undo") }
             .setNegativeButton("关闭",null).show()
     }
@@ -667,6 +681,7 @@ class ReaderActivity : Activity() {
             }.show()
     }
     private val zhihu by lazy { ZhihuSession(this) }
+    private val comments by lazy { CommentDesk(this,scope,zhihu) }
     private val feed = FeedState()
     private val results = FeedState()
     private class FeedState {
@@ -768,6 +783,7 @@ class ReaderActivity : Activity() {
             try {
                 val detail = visible ?: item.supplied ?: zhihu.fetch(item.detail)
                 val data = withContext(Dispatchers.Default) { ZhihuFeed.article(item,detail) }
+                comments.start(item)
                 tabScroll?.let { offsets[tab] = it.scrollY }
                 preview = data
                 original = false
@@ -908,6 +924,7 @@ class ReaderActivity : Activity() {
         scroll = null
         original = false
         reading = false
+        comments.clear()
         preview = null
         tabScroll?.let { offsets[tab] = it.scrollY }; tabScroll = null
         if (next == Tab.SEARCH && tab != Tab.SEARCH) {
@@ -1079,7 +1096,7 @@ class ReaderActivity : Activity() {
                 row("知乎账号","登录、验证或退出知乎") {
                     startActivityForResult(Intent(this,ZhihuActivity::class.java),61)
                 }
-                content.addView(label("联网深搜会发送选区和上下文，全文问题和摘要会发送全文。采纳时只发送选中材料及目标段落。密钥保存在本机，按任务指定或跟随渠道默认路由。",13,muted).apply { setPadding(0,dp(14),0,0) })
+                content.addView(label("知乎热评归纳会发送标题和至多 20 条评论片段，不发送作者或登录凭据。联网深搜会发送选区和上下文，全文问题和摘要会发送全文。采纳时只发送选中材料及目标段落。密钥保存在本机，按任务指定或跟随渠道默认路由。",13,muted).apply { setPadding(0,dp(14),0,0) })
                 row("提示词","自定义各项任务的模型指令") { PromptSettings.show(this) }
                 section("任务队列")
                 row("后台任务","查看进度、重试或取消") { taskMenu() }
@@ -1226,6 +1243,9 @@ class ReaderActivity : Activity() {
         fun chosen()=field.text.toString().split('，',',','、').map { it.trim().trimStart('#') }
             .filter { it.isNotBlank() }.distinct()
         form.addView(field)
+        if (adding && comments.approved().length()>0) {
+            form.addView(label("已采纳 "+comments.approved().length()+" 项评论内容，入库时合并。",14,clay))
+        }
         form.addView(label("可留空。已配置分析模型时，AI 会根据标题和正文前 800 字自动打标。手动标签始终优先。",14,muted))
         val chips=stack(true)
         allTags().forEach { tag ->

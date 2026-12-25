@@ -75,7 +75,7 @@ enum class Service(val slot: String, val title: String) {
 enum class Role(val service: Service, val title: String) {
     SEARCH(Service.SEARCH,"主动搜索"), RESEARCH(Service.SEARCH,"选区与全文深搜"),
     DIRECT(Service.ANALYSIS,"直接解答"), ANALYZE(Service.ANALYSIS,"研究分析"), SUMMARY(Service.ANALYSIS,"文章摘要"),
-    TAGS(Service.ANALYSIS,"自动标签"), MERGE(Service.ANALYSIS,"采纳融合")
+    COMMENTS(Service.ANALYSIS,"评论归纳"), TAGS(Service.ANALYSIS,"自动标签"), MERGE(Service.ANALYSIS,"采纳融合")
 }
 
 // Names and routing rules are encrypted in the same record as the credentials.
@@ -209,7 +209,7 @@ class ResearchClient(
             args.remove("plan")
             return callCore()
         }
-        val merge = args.getString("op") == "adopt"
+        val merge = args.getString("op") in listOf("adopt","commentMerge")
         args.put("plan",true)
         val summary = args.getString("op") == "summary"
         if (!merge && !summary && !args.has("searchMessage")) {

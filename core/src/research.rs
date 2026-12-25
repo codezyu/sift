@@ -42,7 +42,7 @@ fn evidence(message: &Value) -> Result<Value> {
     Ok(json!({"summary":answer(message)?,"sources":items}))
 }
 
-fn answer(message:&Value) -> Result<&str> {
+pub(super) fn answer(message:&Value) -> Result<&str> {
     let content = message["content"].as_str().unwrap_or("").trim();
     if content.is_empty() || content.chars().count() > 32000 {
         return Err("模型未返回可用正文，原文章未修改".into());
@@ -86,6 +86,11 @@ pub(super) fn plan(state:&Value, req:&Value) -> Result<Value> {
     let p = &pages[state["current"].as_u64().unwrap_or(0) as usize];
     if req["op"] != "search" && p.is_null() { return Err("请先打开书页".into()); }
     let question = req["question"].as_str().unwrap_or("").trim();
+    if req["op"]=="commentMerge" {
+        if p["comments"].as_array().is_none_or(Vec::is_empty) { return Err("没有采纳的评论".into()); }
+        return Ok(chat(req,"commentMerge",json!({"title":p["title"],"context":body(p).chars().take(1200).collect::<String>(),
+            "approved":p["comments"]})));
+    }
     if req["op"]=="tags" {
         let existing:std::collections::BTreeSet<_> = pages.as_array().unwrap().iter().rev()
             .flat_map(|p|p["tags"].as_array().into_iter().flatten()).filter_map(Value::as_str).take(64).collect();
