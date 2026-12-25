@@ -160,6 +160,8 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
                 pages.len()-1
             }
         }
+        "openTask" => pages.iter().position(|p| p["taskId"] == req["resultId"] && p["taskId"].is_string())
+            .ok_or("结果已删除")?,
         "open" => req["id"].as_u64().ok_or("页面不存在")? as usize,
         "new" | "edit" => {
             let content = req["text"].as_str().ok_or("缺少正文")?.trim();
@@ -233,6 +235,30 @@ fn run(db: &mut Connection, req: &Value) -> Result<Value> {
         None => initial()
     };
     let migrated = migrate(&mut state);
+    let mut input = req.clone();
+    let background = req["taskId"].as_str();
+    let previous = state["current"].clone();
+    let epoch = state["epoch"].clone();
+    let old_count = state["pages"].as_array().unwrap().len();
+    if let Some(task) = background {
+        if !matches!(req["op"].as_str(), Some("search" | "research" | "summary")) {
+            return Err("不支持后台修改正文".into());
+        }
+        let pages = state["pages"].as_array().unwrap();
+        if pages.iter().any(|p| p["taskId"] == task) { return Ok(state); }
+        if req["op"] != "search" && req["preview"].is_null() {
+            let key = req["sourceKey"].as_str().ok_or("缺少来源书页")?;
+            let index = pages.iter().enumerate().position(|(i,p)| {
+                let identity = if let Some(n) = p["positionId"].as_u64() { n.to_string() }
+                    else { p["scrollKey"].as_str().map(str::to_owned).unwrap_or_else(||format!("book:{i}")) };
+                identity == key
+            }).ok_or("原书页已删除，任务已停止")?;
+            if pages[index]["head"] != req["sourceVersion"] { return Err("原书页已有修改，请重新选取".into()); }
+            state["current"] = json!(index);
+        }
+        input["epoch"] = epoch.clone();
+    }
+    let req = &input;
     // A preview participates in planning without being persisted. Only the
     // successful commit stores the source and first child in one transaction.
     if !req["preview"].is_null() {
@@ -244,9 +270,23 @@ fn run(db: &mut Connection, req: &Value) -> Result<Value> {
         import["epoch"] = req["epoch"].clone();
         apply(&mut state,&import)?;
         state["epoch"] = req["epoch"].clone();
+        let index = state["current"].as_u64().unwrap() as usize;
+        if body(&state["pages"][index]) != req["preview"]["text"].as_str().unwrap_or("") {
+            return Err("入库后的正文已变化，请重新选取".into());
+        }
     }
     if req["plan"] == true { return research::plan(&state,req); }
     apply(&mut state,req)?;
+    if let Some(task) = background {
+        let index = state["current"].as_u64().unwrap() as usize;
+        state["pages"][index]["taskId"] = json!(task);
+        for i in old_count..=index {
+            state["pages"][i]["scrollKey"] = json!(format!("task:{task}:{i}"));
+        }
+        // Only appended rows changed. Foreground operations still target the same page.
+        if !previous.is_null() { state["current"] = previous; }
+        state["epoch"] = epoch;
+    }
     if migrated || req["op"] != "read" {
         tx.execute("INSERT OR REPLACE INTO notebook VALUES (1,?1)",[state.to_string()])?;
     }
@@ -270,6 +310,30 @@ mod tests {
     fn utf16_boundaries() {
         assert_eq!(offset("书📖页",3).unwrap(),7);
         assert!(offset("书📖页",2).is_err());
+    }
+
+    #[test]
+    fn background_result_tracks_source_across_navigation() {
+        let mut db=Connection::open_in_memory().unwrap();
+        run(&mut db,&json!({"op":"new","epoch":0,"text":"原文内容"})).unwrap();
+        let mut task=json!({"op":"research","whole":true,"sourceKey":"revision:0","sourceVersion":0,
+            "taskId":"job","question":"解释背景","plan":true,"epoch":1});
+        run(&mut db,&json!({"op":"new","epoch":1,"text":"别的书页"})).unwrap();
+        let plan=run(&mut db,&task).unwrap();
+        let input=plan["messages"][1]["content"].as_str().unwrap();
+        assert!(input.contains("解释背景") && input.contains("原文内容") && !input.contains("别的书页"));
+        task["op"]=json!("summary");
+        task["plan"]=json!(false);
+        task["analysis"]=json!({"content":"摘要"});
+        let done=run(&mut db,&task).unwrap();
+        assert_eq!(done["current"],1);
+        assert_eq!(done["pages"][2]["parent"],0);
+        assert_eq!(done["epoch"],2);
+        assert_eq!(run(&mut db,&task).unwrap(),done);
+        run(&mut db,&json!({"op":"open","id":0,"epoch":2})).unwrap();
+        run(&mut db,&json!({"op":"edit","epoch":3,"text":"新版本"})).unwrap();
+        task["taskId"]=json!("another");
+        assert!(run(&mut db,&task).is_err());
     }
 
     #[test]

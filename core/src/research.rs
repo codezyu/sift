@@ -95,7 +95,7 @@ pub(super) fn plan(state:&Value, req:&Value) -> Result<Value> {
         return Ok(chat("围绕所选内容和用户问题撰写可独立阅读的解释，侧重原理、实例及与上下文的关系。优先回答问题。证据不足或相互矛盾时说明局限。不要编造来源，不生成网址，来源由阅读器附上。",
             json!({"intent":data,"evidence":notes})));
     }
-    let mut request = chat("请务必调用联网搜索，围绕问题或所选概念搜集可靠资料。优先一手资料，简洁归纳事实、日期、争议并引用检索结果。",data);
+    let mut request = chat("请调用联网搜索。question 是用户指定的研究方向，优先按此问题检索并回答。focus 是选区，前后文仅用于消歧。先提炼关键词和具体检索问题，不要把整段原文当检索词。若没有附加问题，根据上下文解释所选概念。优先一手资料，简洁归纳事实、日期、争议并引用检索结果。",data);
     request["model"] = json!("deepseek-flash");
     request["tools"] = json!([{"type":"deepseek_web_search"}]);
     request["thinking"] = json!({"type":"disabled"});

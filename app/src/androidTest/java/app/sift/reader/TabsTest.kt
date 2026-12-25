@@ -29,7 +29,7 @@ class TabsTest {
                 callback.onPrepareActionMode(mode,menu)
                 check(menu.size()==1 && menu.getItem(0).itemId==android.R.id.selectAll)
                 check((0 until bar.childCount).map { (bar.getChildAt(it) as TextView).text.toString() } ==
-                    listOf("深搜","补充问题","采纳选中","复制"))
+                    listOf("深搜","采纳选中","复制"))
                 check(normal.visibility==View.GONE)
                 mode.finish()
                 check(normal.visibility==View.VISIBLE && bar.visibility==View.GONE)

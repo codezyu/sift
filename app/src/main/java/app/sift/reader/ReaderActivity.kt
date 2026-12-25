@@ -1,5 +1,8 @@
 package app.sift.reader
 
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.lifecycle.Observer
 import coil.load
 import coil.imageLoader
 import coil.request.ImageRequest
@@ -94,6 +97,82 @@ class ReaderActivity : Activity() {
     override fun onPause() { savePosition(); super.onPause() }
     override fun onDestroy() { scope.cancel(); super.onDestroy() }
 
+    private val manager by lazy { WorkManager.getInstance(this) }
+    private val jobs by lazy { manager.getWorkInfosByTagLiveData(ResearchWorker.TAG) }
+    private val dismissed by lazy { getSharedPreferences("dismissed",MODE_PRIVATE) }
+    private var banner: TextView? = null
+    private var visibleTasks = listOf<WorkInfo>()
+    private val observer = Observer<List<WorkInfo>> { updateTasks(it.orEmpty()) }
+
+    override fun onStart() {
+        super.onStart()
+        jobs.observeForever(observer)
+    }
+    override fun onStop() {
+        jobs.removeObserver(observer)
+        super.onStop()
+    }
+
+    private fun updateTasks(all:List<WorkInfo>) {
+        visibleTasks = all.filter { it.state != WorkInfo.State.CANCELLED && !dismissed.contains(it.id.toString()) }
+        val bar = banner ?: return
+        bar.visibility = if (visibleTasks.isEmpty()) View.GONE else View.VISIBLE
+        val ready = visibleTasks.count { it.state==WorkInfo.State.SUCCEEDED }
+        val failed = visibleTasks.count { it.state==WorkInfo.State.FAILED }
+        bar.text = when {
+            ready > 0 -> "深搜完成 $ready 项  ·  查看结果  ›"
+            failed > 0 -> "深搜有 $failed 项未完成  ·  查看详情  ›"
+            visibleTasks.size == 1 -> visibleTasks.first().progress.getString("phase") ?: "深搜等待执行  ›"
+            else -> "后台深搜  ·  ${visibleTasks.size} 项  ›"
+        }
+    }
+
+    private fun dismissTask(info:WorkInfo) {
+        dismissed.edit().putBoolean(info.id.toString(),true).apply()
+        ResearchWorker.file(this,info.id.toString()).delete()
+        updateTasks(visibleTasks)
+    }
+
+    private fun taskMenu() {
+        val tasks = visibleTasks
+        if (tasks.isEmpty()) return
+        if (tasks.size==1) { taskDetail(tasks.first()); return }
+        AlertDialog.Builder(this).setTitle("后台深搜").setItems(tasks.map {
+            val status = when (it.state) {
+                WorkInfo.State.SUCCEEDED -> "已完成"
+                WorkInfo.State.FAILED -> "未完成"
+                else -> "执行中"
+            }
+            status+" · "+it.tags.firstOrNull { tag -> tag.startsWith("label:") }.orEmpty().removePrefix("label:")
+        }.toTypedArray()) { _,i -> taskDetail(tasks[i]) }.show()
+    }
+
+    private fun taskDetail(info:WorkInfo) {
+        val task = info.id.toString()
+        when(info.state) {
+            WorkInfo.State.SUCCEEDED -> {
+                request("openTask",JSONObject().put("resultId",task))
+            }
+            WorkInfo.State.FAILED -> AlertDialog.Builder(this).setTitle("深搜未完成")
+                .setMessage(info.outputData.getString("error"))
+                .setNegativeButton("关闭",null)
+                .setNeutralButton("移除") { _,_ -> dismissTask(info) }
+                .setPositiveButton("重试") { _,_ ->
+                    try {
+                        val args = JSONObject(ResearchWorker.file(this,task).readText())
+                        ResearchWorker.queue(this,args)
+                        dismissTask(info)
+                    } catch (_:Exception) { message("无法恢复任务，请重新选择原文") }
+                }.show()
+            else -> AlertDialog.Builder(this).setTitle("后台深搜")
+                .setMessage("可以继续阅读。取消后不再执行后续步骤，已经发出的请求可能计费。")
+                .setNegativeButton("继续阅读",null).setPositiveButton("取消任务") { _,_ ->
+                    manager.cancelWorkById(info.id)
+                    dismissTask(info)
+                }.show()
+        }
+    }
+
     private fun request(op: String, args: JSONObject = JSONObject()) {
         if (busy) return
         if (op == "research" || op == "summary") preview?.let { args.put("preview",it) }
@@ -113,6 +192,18 @@ class ReaderActivity : Activity() {
         savePosition()
         args.put("op",op)
         if (!args.has("epoch")) args.put("epoch",state.optLong("epoch"))
+        if (remote && op != "adopt") {
+            busy = false
+            if (op != "search" && preview == null) {
+                args.put("sourceKey",scrollKey(false).removeSuffix(":false"))
+                args.put("sourceVersion",page.getInt("head"))
+            }
+            try {
+                ResearchWorker.queue(this,args)
+                message("已加入后台深搜，可继续阅读")
+            } catch (_:Exception) { message("无法创建后台任务") }
+            return
+        }
         val progress = if (remote) AlertDialog.Builder(this).setTitle("深搜")
             .setMessage("准备资料…").setCancelable(false).setNegativeButton("取消",null).show() else null
         val cancellable = java.util.concurrent.atomic.AtomicBoolean(true)
@@ -131,6 +222,9 @@ class ReaderActivity : Activity() {
                             if (stage == Phase.COMMIT) progress?.getButton(AlertDialog.BUTTON_NEGATIVE)?.isEnabled = false
                         }
                     } else JSONObject(dispatch(filesDir.resolve("reading-demo.db").path,args.toString()))
+                }
+                if (op == "openTask") {
+                    visibleTasks.find { it.id.toString()==args.optString("resultId") }?.let { dismissTask(it) }
                 }
                 if (result.has("error")) {
                     message(result.getString("error"))
@@ -198,6 +292,11 @@ class ReaderActivity : Activity() {
 
     private fun render(highlight: Boolean = false) {
         val root = stack()
+        banner = action("") { taskMenu() }.apply {
+            setBackgroundColor(Color.rgb(246,235,219))
+        }
+        root.addView(banner)
+        updateTasks(visibleTasks)
         root.setOnApplyWindowInsetsListener { v, insets ->
             v.setPadding(insets.systemWindowInsetLeft,insets.systemWindowInsetTop,
                 insets.systemWindowInsetRight,insets.systemWindowInsetBottom)
@@ -392,8 +491,7 @@ class ReaderActivity : Activity() {
                     bar.addView(control,LinearLayout.LayoutParams(0,-2,1f))
                 }
                 if (!original) {
-                    button("深搜") { request("research",it) }
-                    button("补充问题") { ask(it) }
+                    button("深搜") { ask(it) }
                     if (child) button("采纳选中") { request("adopt",it) }
                 }
                 button("复制") {
@@ -422,9 +520,26 @@ class ReaderActivity : Activity() {
         }
 
     private fun ask(range: JSONObject) {
-        input("想进一步了解什么？","", "联网深搜") {
-            request("research",range.put("question",it))
+        val whole = range.optBoolean("whole")
+        val text = version.getString("text")
+        val focus = if (whole) page.getString("title") else text.substring(range.getInt("start"),range.getInt("end"))
+        val form = stack().apply { setPadding(dp(22),dp(14),dp(22),0) }
+        form.addView(label(focus,16,muted).apply {
+            maxLines = 4
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        val prompt = EditText(this).apply {
+            hint = if (whole) "想问这篇文章什么？" else "补充研究方向（可选）"
+            minLines = 2
+            maxLines = 5
+            gravity = Gravity.TOP
         }
+        form.addView(prompt)
+        AlertDialog.Builder(this).setTitle(if (whole) "全文提问" else "深搜选中内容").setView(form)
+            .setNegativeButton("取消",null).setPositiveButton("开始深搜") { _,_ ->
+                val question = prompt.text.toString().trim()
+                request("research",range.put("question",question).put("taskLabel",question.ifBlank { focus }.take(30)))
+            }.show()
     }
     private val zhihu by lazy { ZhihuSession(this) }
     private val feed = FeedState()
@@ -639,7 +754,7 @@ class ReaderActivity : Activity() {
         tab = next
         getSystemService(android.view.inputmethod.InputMethodManager::class.java)
             .hideSoftInputFromWindow(window.decorView.windowToken,0)
-        render()
+        if (visibleTasks.any { it.state==WorkInfo.State.SUCCEEDED }) request("read") else render()
     }
 
     private fun renderTabs(root: LinearLayout) {
