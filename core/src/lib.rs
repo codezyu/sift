@@ -93,12 +93,56 @@ fn revise(p: &mut Value, text: &str, source: Value) {
     p["head"] = json!(next);
 }
 
+fn delete_page(state:&mut Value, id:usize, branch:bool) -> Result<()> {
+    let pages = state["pages"].as_array_mut().ok_or("书库无法读取")?;
+    if id >= pages.len() { return Err("页面不存在".into()); }
+    let mut remap = vec![None;pages.len()];
+    let mut retained = Vec::new();
+    for (i,mut p) in pages.drain(..).enumerate() {
+        if i == id { continue; }
+        if let Some(parent) = p["parent"].as_u64() {
+            match remap[parent as usize] {
+                Some(n) => p["parent"] = json!(n),
+                None if branch => continue,
+                None => {
+                    for field in ["parent","anchor","base","quote"] {
+                        p.as_object_mut().unwrap().remove(field);
+                    }
+                }
+            }
+        }
+        if p["positionId"].is_null() && p["scrollKey"].is_null() {
+            p["scrollKey"] = json!(format!("book:{}",i));
+        }
+        remap[i] = Some(retained.len());
+        retained.push(p);
+    }
+    for p in &mut retained {
+        for v in p["versions"].as_array_mut().unwrap() {
+            if let Some(old) = v["source"]["page"].as_u64() {
+                match remap[old as usize] {
+                    Some(n) => v["source"]["page"] = json!(n),
+                    None => v["source"] = Value::Null,
+                }
+            }
+        }
+    }
+    let last = retained.len().checked_sub(1);
+    *pages = retained;
+    state["current"] = json!(last);
+    state["epoch"] = json!(state["epoch"].as_u64().unwrap()+1);
+    Ok(())
+}
+
 fn apply(state: &mut Value, req: &Value) -> Result<()> {
     let op = req["op"].as_str().ok_or("缺少操作")?;
     if op == "read" { return Ok(()); }
     if req["epoch"] != state["epoch"] { return Err("页面已更新，请重新打开后操作".into()); }
     let id = state["current"].as_u64().unwrap_or(0) as usize;
+    if op == "delete" { return delete_page(state,id,req["branch"] == true); }
+    let next_key = format!("revision:{}",state["epoch"]);
     let pages = state["pages"].as_array_mut().unwrap();
+    let count = pages.len();
     if pages.is_empty() && !matches!(op, "new" | "search" | "import") { return Err("请先打开书页".into()); }
     let target = match op {
         "import" => {
@@ -174,6 +218,7 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
         _ => return Err("未知操作".into())
     };
     if target >= pages.len() { return Err("页面不存在".into()); }
+    if pages.len() > count { pages[target]["scrollKey"] = json!(next_key); }
     state["current"] = json!(target);
     state["epoch"] = json!(state["epoch"].as_u64().unwrap()+1);
     Ok(())
@@ -241,6 +286,23 @@ mod tests {
         assert_eq!(result["pages"][1]["parent"],0);
         assert_eq!(result["pages"][0]["original"],"原始文字");
         assert_eq!(result["epoch"],1);
+    }
+
+    #[test]
+    fn delete_remaps_sources_and_preserves_children() {
+        let mut state = branch();
+        let child = state["pages"][1].clone();
+        state["pages"].as_array_mut().unwrap().push(child);
+        revise(&mut state["pages"][0],"融合",json!({"page":2}));
+        apply(&mut state,&json!({"op":"delete","epoch":1})).unwrap();
+        assert_eq!(state["pages"][0]["versions"][1]["source"]["page"],1);
+        delete_page(&mut state,0,false).unwrap();
+        assert!(state["pages"][0]["parent"].is_null());
+        assert_eq!(state["current"],0);
+        let mut tree = branch();
+        delete_page(&mut tree,0,true).unwrap();
+        assert_eq!(tree["pages"],json!([]));
+        assert!(tree["current"].is_null());
     }
 
     #[test]

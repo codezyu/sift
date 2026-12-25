@@ -138,9 +138,16 @@ class ReaderActivity : Activity() {
                         original = false
                         reading = true
                     }
+                    if (op == "delete") {
+                        scroll = null
+                        reading = false
+                        tab = Tab.HOME
+                        offsets.clear()
+                        message("已删除")
+                    }
                     if (pages.length() == 0) reading = false
                     if (savedY != null) {
-                        positions.edit().putInt("book:$id:false",savedY).apply()
+                        positions.edit().putInt(scrollKey(false),savedY).apply()
                         message("已加入书库")
                     }
                     render(op == "adopt")
@@ -286,7 +293,7 @@ class ReaderActivity : Activity() {
         reader.addView(content)
         root.addView(reader,LinearLayout.LayoutParams(-1,0,1f))
         scroll = reader
-        positionKey = if (preview != null) "" else if (page.has("positionId")) "${page.getInt("positionId")}:$original" else "book:$id:$original"
+        positionKey = if (preview != null) "" else scrollKey(original)
         val saved = positions.getInt(positionKey,0)
         root.addView(rule(),-1,1)
         val foot = stack(true).apply { gravity = Gravity.CENTER }
@@ -779,8 +786,29 @@ class ReaderActivity : Activity() {
         }
     }
 
+    private fun scrollKey(source:Boolean):String {
+        val prefix = if (page.has("positionId")) page.getInt("positionId").toString()
+            else page.optString("scrollKey","book:$id")
+        return "$prefix:$source"
+    }
+
+    private fun deletePage() {
+        val tree = mutableSetOf(id)
+        for (i in id+1 until pages.length()) {
+            if (pages.getJSONObject(i).optInt("parent",-1) in tree) tree.add(i)
+        }
+        val cascade = CheckBox(this).apply { text = "同时删除全部 ${tree.size-1} 个子页" }
+        AlertDialog.Builder(this).setTitle("删除书页？")
+            .setMessage("将永久删除《${page.getString("title")}》及其历史版本。"+
+                if (tree.size>1) "默认保留子页，直接子页会成为独立文章。" else "此操作无法撤销。")
+            .apply { if (tree.size>1) setView(cascade) }
+            .setNegativeButton("取消",null)
+            .setPositiveButton("删除") { _,_ -> request("delete",JSONObject().put("branch",cascade.isChecked)) }
+            .show()
+    }
+
     private fun menu() {
-        AlertDialog.Builder(this).setItems(arrayOf("新建书页","查看原始版本","版本历史","书库与探索树","生成文章摘要")) { _,i ->
+        AlertDialog.Builder(this).setItems(arrayOf("新建书页","查看原始版本","版本历史","书库与探索树","生成文章摘要","删除书页")) { _,i ->
             when (i) {
                 0 -> edit(true)
                 1 -> { savePosition(); original = true; render() }
@@ -793,6 +821,7 @@ class ReaderActivity : Activity() {
                     }.show()
                 }
                 4 -> request("summary",JSONObject().put("whole",true).put("question","文章摘要"))
+                5 -> deletePage()
                 else -> library()
             }
         }.show()

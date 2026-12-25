@@ -14,7 +14,12 @@ data class ZhihuCard(val type:String,val id:String,val title:String,val author:S
     val canonical get() = if (type=="article") "https://zhuanlan.zhihu.com/p/$id"
         else if (question.matches(Regex("[0-9]+"))) ZhihuSite.HOME+"question/$question/answer/$id"
         else ZhihuSite.HOME+"answer/$id"
-    val detail get() = ZhihuSite.HOME+"api/v4/"+type+"s/"+id+"?include=content,excerpt,author,paid_info"
+    val detail get():String {
+        val fields = if (type=="answer") "content,excerpt,paid_info,attachment,question.topics,author.badge_v2"
+            else "content,topics,paid_info,excerpt,author.badge_v2"
+        return Uri.parse(ZhihuSite.HOME+"api/v4/"+type+"s/"+id).buildUpon()
+            .appendQueryParameter("include",fields).build().toString()
+    }
 }
 
 object ZhihuFeed {
@@ -35,7 +40,7 @@ object ZhihuFeed {
     }
     private fun candidates(img:org.jsoup.nodes.Element):List<String> =
         listOf("data-actualsrc","data-original","data-src","data-default-watermark-src",
-            "src","data-original-token","data-thumbnail").mapNotNull { image(img.attr(it)) }.distinct()
+            "data-thumbnail","data-original-token","data-fallback","src").mapNotNull { image(img.attr(it)) }.distinct()
 
     private fun cover(obj:JSONObject):String? {
         for (field in listOf("thumbnail","image_url","thumbnail_url","title_image","cover","image")) {
@@ -89,7 +94,16 @@ object ZhihuFeed {
         if (detail.isNull("content") || html.isBlank() || restricted(detail))
             throw ReaderError("未获取到完整正文，请确认阅读权限。")
         val body = Jsoup.parseBodyFragment(html).body()
-        body.select("script,style,noscript,iframe").remove()
+        body.select("script,style,iframe").remove()
+        for (fallback in body.select("noscript")) {
+            val other = fallback.nextElementSibling()?.takeIf { it.tagName()=="img" }
+            val nested = fallback.selectFirst("img") ?: Jsoup.parseBodyFragment(fallback.html()).selectFirst("img")
+            if (nested != null) {
+                if (other == null) fallback.after(nested.clone())
+                else candidates(nested).firstOrNull()?.let { other.attr("data-fallback",it) }
+            }
+            fallback.remove()
+        }
         val images = JSONArray()
         val alternatives = JSONArray()
         for (img in body.select("img")) {
