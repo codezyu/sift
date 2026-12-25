@@ -7,6 +7,21 @@ import org.junit.Test
 import java.io.File
 
 class SourceTest {
+    @Test fun commentsUseOneBoundedRequest() {
+        var calls=0
+        val rows=List(25) { JSONObject().put("author","private").put("text","字".repeat(301)) }
+        summarizeBatch("标题",rows,"归纳") { role,payload,_ ->
+            calls++
+            check(role==Role.COMMENTS)
+            val user=JSONObject(payload.getJSONArray("messages").getJSONObject(1).getString("content"))
+            val comments=user.getJSONArray("comments")
+            check(comments.length()==20 && !user.toString().contains("private"))
+            check(comments.getJSONObject(0).getString("text").length==300)
+            JSONObject().put("content","摘要")
+        }
+        check(calls==1)
+    }
+
     @Test fun officialPageShowsOnlyMatchingVisibleBody() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val result = java.util.concurrent.CompletableFuture<String>()

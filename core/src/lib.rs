@@ -164,6 +164,23 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
         return Err("后台已更新正文，请先查看最新版本".into());
     }
     let target = match op {
+        "saveBranch" => {
+            let p=&pages[id];
+            if p["parent"].is_null() { return Err("本文已在书库".into()); }
+            let saved_key=json!([p["scrollKey"],p["positionId"],head(p)]);
+            if let Some(existing)=pages.iter().position(|n| n["savedFrom"]==saved_key) {
+                existing
+            } else {
+                let mut saved=page(p["title"].as_str().unwrap_or("研究笔记"),body(p));
+                for field in ["evidence","direct","searchOnly"] {
+                    if !p[field].is_null() { saved[field]=p[field].clone(); }
+                }
+                saved["savedFrom"]=saved_key;
+                saved["tags"]=labels(&req["tags"]);
+                pages.push(saved);
+                pages.len()-1
+            }
+        }
         "tags" => {
             let tags = if req["taskId"].is_string() {
                 if pages[id]["tags"].as_array().is_some_and(|a| !a.is_empty()) { return Ok(()); }
@@ -509,6 +526,16 @@ mod tests {
         assert!(apply(&mut s,&req).is_err());
         apply(&mut s,&json!({"op":"undo","epoch":2})).unwrap();
         assert_eq!(body(&s["pages"][0]),"原文");
+    }
+
+    #[test]
+    fn branch_can_be_saved_without_detaching() {
+        let mut s=branch();
+        apply(&mut s,&json!({"op":"saveBranch","epoch":1,"tags":["研究"]})).unwrap();
+        assert_eq!(s["current"],2);
+        assert!(s["pages"][2]["parent"].is_null());
+        assert_eq!(s["pages"][1]["parent"],0);
+        assert_eq!(s["pages"][2]["tags"][0],"研究");
     }
 
     #[test]

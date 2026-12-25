@@ -264,7 +264,7 @@ class ReaderActivity : Activity() {
                 if (result.has("error")) {
                     message(result.getString("error"))
                 } else {
-                    val savedY = if (op == "import") scroll?.scrollY else null
+                    val savedY = if (op == "import" || op=="saveBranch") scroll?.scrollY else null
                     state = result
                     if (op != "read") { if (preview!=null) comments.clear(); preview = null; returnToSource = false }
                     if (op != "read") {
@@ -280,12 +280,13 @@ class ReaderActivity : Activity() {
                     }
                     if (pages.length() == 0) reading = false
                     val mergeComments = op=="import" && args.optJSONArray("approved")?.length()?.let { it>0 } == true
-                    if (op in setOf("import","new","tags") && (tagsOf(page).isEmpty() || mergeComments)) {
+                    if (op in setOf("import","new","tags","saveBranch") && (tagsOf(page).isEmpty() || mergeComments)) {
                         runCatching { ResearchWorker.tag(this@ReaderActivity,JSONObject()
                             .put("sourceKey",bookKey(page,id)).put("sourceVersion",page.getInt("head"))
                             .put("merge",mergeComments).put("manual",tagsOf(page).isNotEmpty())) }
                     }
                     if (savedY != null) {
+                        filterTag = null
                         positions.edit().putInt(scrollKey(false),savedY).apply()
                         message("已加入书库")
                     }
@@ -376,6 +377,15 @@ class ReaderActivity : Activity() {
         content.addView(label(page.getString("title"),29).apply {
             typeface = Typeface.create("serif",Typeface.BOLD)
             setPadding(0,dp(12),0,dp(18))
+        })
+        val libraryButton = when {
+            preview!=null -> "＋ 加入书库"
+            child -> "独立加入书库"
+            else -> "已入库 · 编辑标签"
+        }
+        content.addView(action(libraryButton) { tagDialog(preview!=null || child) }.apply {
+            gravity=Gravity.START or Gravity.CENTER_VERTICAL
+            setPadding(0,0,0,0)
         })
         page.optJSONObject("origin")?.let { origin ->
             content.addView(label(origin.getString("author")+"  ·  查看原文 ↗",14,clay).apply {
@@ -1243,7 +1253,7 @@ class ReaderActivity : Activity() {
         fun chosen()=field.text.toString().split('，',',','、').map { it.trim().trimStart('#') }
             .filter { it.isNotBlank() }.distinct()
         form.addView(field)
-        if (adding && comments.approved().length()>0) {
+        if (adding && preview!=null && comments.approved().length()>0) {
             form.addView(label("已采纳 "+comments.approved().length()+" 项评论内容，入库时合并。",14,clay))
         }
         form.addView(label("可留空。已配置分析模型时，AI 会根据标题和正文前 800 字自动打标。手动标签始终优先。",14,muted))
@@ -1264,8 +1274,8 @@ class ReaderActivity : Activity() {
             if (tags.size>12 || tags.any { it.length>24 || it.any(Char::isISOControl) }) {
                 field.error="最多 12 个标签，每个不超过 24 字"
             } else {
-                val data=if (adding) JSONObject(page.toString()) else JSONObject()
-                request(if (adding) "import" else "tags",data.put("tags",org.json.JSONArray(tags)))
+                val data=if (adding && preview!=null) JSONObject(page.toString()) else JSONObject()
+                request(if (!adding) "tags" else if (preview!=null) "import" else "saveBranch",data.put("tags",org.json.JSONArray(tags)))
                 dialog.dismiss()
             }
         }
