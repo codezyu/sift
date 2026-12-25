@@ -3,11 +3,14 @@ package app.sift.reader
 import android.content.Context
 import androidx.work.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 import java.io.File
 
 class ResearchWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context,params) {
     companion object {
+        private val slots = Semaphore(3)
         const val TAG = "sift-research"
         fun file(context: Context, id: String) = File(context.noBackupFilesDir,"research-$id.json")
         fun queue(context: Context, args: JSONObject) {
@@ -21,20 +24,27 @@ class ResearchWorker(context: Context, params: WorkerParameters) : CoroutineWork
             WorkManager.getInstance(context).enqueue(work)
         }
     }
-    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+    override suspend fun doWork(): Result = slots.withPermit { executeTask() }
+    private suspend fun executeTask(): Result = withContext(Dispatchers.IO) {
         val input = file(applicationContext,id.toString())
         val path = applicationContext.filesDir.resolve("reading-demo.db").path
         try {
-            val args = JSONObject(input.readText())
             if (runAttemptCount > 0) {
                 val state = JSONObject(app.sift.bridge.dispatch(path,"""{"op":"read"}"""))
                 val pages = state.getJSONArray("pages")
-                if ((0 until pages.length()).any { pages.getJSONObject(it).optString("taskId")==id.toString() }) {
+                if ((0 until pages.length()).any { i ->
+                    val p = pages.getJSONObject(i)
+                    val versions = p.getJSONArray("versions")
+                    p.optString("taskId")==id.toString() || (0 until versions.length()).any {
+                        versions.getJSONObject(it).optString("taskId")==id.toString()
+                    }
+                }) {
                     input.delete()
                     return@withContext Result.success()
                 }
                 return@withContext Result.failure(workDataOf("error" to "任务曾中断，请确认后再试，避免重复计费。"))
             }
+            val args = JSONObject(input.readText())
             val transport = ModelTransport(ApiKeys(applicationContext))
             val job = currentCoroutineContext().job
             val client = ResearchClient(path,transport::post)

@@ -50,9 +50,6 @@ class ReaderActivity : Activity() {
     private var positionKey = ""
     private val history by lazy { ReadingHistory(this) }
     private val keys by lazy { ApiKeys(this) }
-    private val client by lazy {
-        ResearchClient(filesDir.resolve("reading-demo.db").path, ModelTransport(keys)::post)
-    }
 
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
     private fun stack(horizontal: Boolean = false) = LinearLayout(this).apply {
@@ -121,10 +118,10 @@ class ReaderActivity : Activity() {
         val ready = visibleTasks.count { it.state==WorkInfo.State.SUCCEEDED }
         val failed = visibleTasks.count { it.state==WorkInfo.State.FAILED }
         bar.text = when {
-            ready > 0 -> "深搜完成 $ready 项  ·  查看结果  ›"
-            failed > 0 -> "深搜有 $failed 项未完成  ·  查看详情  ›"
-            visibleTasks.size == 1 -> visibleTasks.first().progress.getString("phase") ?: "深搜等待执行  ›"
-            else -> "后台深搜  ·  ${visibleTasks.size} 项  ›"
+            ready > 0 -> "已完成 $ready 项  ·  查看结果  ›"
+            failed > 0 -> "有 $failed 项未完成  ·  查看详情  ›"
+            visibleTasks.size == 1 -> visibleTasks.first().progress.getString("phase") ?: "任务等待执行  ›"
+            else -> "后台任务  ·  ${visibleTasks.size} 项  ›"
         }
     }
 
@@ -136,13 +133,13 @@ class ReaderActivity : Activity() {
 
     private fun taskMenu() {
         val tasks = visibleTasks
-        if (tasks.isEmpty()) return
-        if (tasks.size==1) { taskDetail(tasks.first()); return }
-        AlertDialog.Builder(this).setTitle("后台深搜").setItems(tasks.map {
+        if (tasks.isEmpty()) { message("暂无后台任务"); return }
+        AlertDialog.Builder(this).setTitle("后台任务").setItems(tasks.map {
             val status = when (it.state) {
                 WorkInfo.State.SUCCEEDED -> "已完成"
                 WorkInfo.State.FAILED -> "未完成"
-                else -> "执行中"
+                WorkInfo.State.RUNNING -> it.progress.getString("phase") ?: "排队中"
+                else -> "等待网络或调度"
             }
             status+" · "+it.tags.firstOrNull { tag -> tag.startsWith("label:") }.orEmpty().removePrefix("label:")
         }.toTypedArray()) { _,i -> taskDetail(tasks[i]) }.show()
@@ -154,7 +151,7 @@ class ReaderActivity : Activity() {
             WorkInfo.State.SUCCEEDED -> {
                 request("openTask",JSONObject().put("resultId",task))
             }
-            WorkInfo.State.FAILED -> AlertDialog.Builder(this).setTitle("深搜未完成")
+            WorkInfo.State.FAILED -> AlertDialog.Builder(this).setTitle("任务未完成")
                 .setMessage(info.outputData.getString("error"))
                 .setNegativeButton("关闭",null)
                 .setNeutralButton("移除") { _,_ -> dismissTask(info) }
@@ -165,7 +162,7 @@ class ReaderActivity : Activity() {
                         dismissTask(info)
                     } catch (_:Exception) { message("无法恢复任务，请重新选择原文") }
                 }.show()
-            else -> AlertDialog.Builder(this).setTitle("后台深搜")
+            else -> AlertDialog.Builder(this).setTitle("后台任务")
                 .setMessage("可以继续阅读。取消后不再执行后续步骤，已经发出的请求可能计费。")
                 .setNegativeButton("继续阅读",null).setPositiveButton("取消任务") { _,_ ->
                     manager.cancelWorkById(info.id)
@@ -209,7 +206,9 @@ class ReaderActivity : Activity() {
         savePosition()
         args.put("op",op)
         if (!args.has("epoch")) args.put("epoch",state.optLong("epoch"))
-        if (remote && op != "adopt") {
+        if (op in setOf("edit","delete","undo")) args.put("expectedHead",page.getInt("head"))
+        if (remote) {
+            if (op=="adopt") args.put("taskLabel","采纳 · "+page.getString("title"))
             busy = false
             if (op != "search" && preview == null) {
                 args.put("sourceKey",scrollKey(false).removeSuffix(":false"))
@@ -217,28 +216,14 @@ class ReaderActivity : Activity() {
             }
             try {
                 ResearchWorker.queue(this,args)
-                message("已加入后台深搜，可继续阅读")
+                message("已加入任务队列，可继续阅读")
             } catch (_:Exception) { message("无法创建后台任务") }
             return
         }
-        val progress = if (remote) AlertDialog.Builder(this).setTitle("深搜")
-            .setMessage("准备资料…").setCancelable(false).setNegativeButton("取消",null).show() else null
-        val cancellable = java.util.concurrent.atomic.AtomicBoolean(true)
-        var cancelled = false
-        val task = scope.launch {
+        scope.launch {
             try {
-                val job = coroutineContext.job
                 val result = withContext(Dispatchers.IO) {
-                    if (remote) client.execute(args) { stage ->
-                        job.ensureActive()
-                        if (stage == Phase.COMMIT && !cancellable.compareAndSet(true,false)) {
-                            throw CancellationException("已取消")
-                        }
-                        runOnUiThread {
-                            progress?.setMessage(stage.label)
-                            if (stage == Phase.COMMIT) progress?.getButton(AlertDialog.BUTTON_NEGATIVE)?.isEnabled = false
-                        }
-                    } else JSONObject(dispatch(filesDir.resolve("reading-demo.db").path,args.toString()))
+                    JSONObject(dispatch(filesDir.resolve("reading-demo.db").path,args.toString()))
                 }
                 if (op == "openTask") {
                     visibleTasks.find { it.id.toString()==args.optString("resultId") }?.let { dismissTask(it) }
@@ -265,28 +250,13 @@ class ReaderActivity : Activity() {
                         positions.edit().putInt(scrollKey(false),savedY).apply()
                         message("已加入书库")
                     }
-                    render(op == "adopt")
+                    render(op == "openTask" && version.optString("taskId") == args.optString("resultId"))
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: ReaderError) {
-                val cached = args.optBoolean("retryAnalysis")
-                AlertDialog.Builder(this@ReaderActivity).setTitle("没有修改原文")
-                    .setMessage(e.explanation).setNegativeButton("关闭",null)
-                    .apply {
-                        if (cached) setPositiveButton("复用搜索结果重试分析") { _,_ -> request(op,args) }
-                    }.show()
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 message("暂时无法打开书页，请重试")
-            } finally { progress?.dismiss(); if (!cancelled) busy = false }
-        }
-        progress?.getButton(AlertDialog.BUTTON_NEGATIVE)?.setOnClickListener {
-            if (!cancellable.compareAndSet(true,false)) return@setOnClickListener
-            cancelled = true
-            task.cancel()
-            busy = false
-            progress.dismiss()
-            message("已停止后续步骤，已发出的请求可能计费")
+            } finally { busy = false }
         }
     }
 
@@ -978,6 +948,7 @@ class ReaderActivity : Activity() {
                     startActivityForResult(Intent(this,ZhihuActivity::class.java),61)
                 }
                 content.addView(label("联网深搜会发送选区和上下文，全文问题和摘要会发送全文。采纳时只发送选中材料及目标段落。密钥保存在本机，按任务指定或跟随渠道默认路由。",13,muted).apply { setPadding(0,dp(14),0,0) })
+                row("后台任务","查看进度、重试或取消") { taskMenu() }
                 row("阅读历史","最近阅读的书页和临时文章") { historyDialog() }
                 section("关于 Sift")
                 val installed = packageManager.getPackageInfo(packageName,0).versionName

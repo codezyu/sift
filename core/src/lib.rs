@@ -134,6 +134,10 @@ fn delete_page(state:&mut Value, id:usize, branch:bool) -> Result<()> {
     Ok(())
 }
 
+fn contains_result(p:&Value,task:&str) -> bool {
+    p["taskId"]==task || p["versions"].as_array().unwrap().iter().any(|v| v["taskId"]==task)
+}
+
 fn apply(state: &mut Value, req: &Value) -> Result<()> {
     let op = req["op"].as_str().ok_or("缺少操作")?;
     if op == "read" { return Ok(()); }
@@ -144,6 +148,10 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
     let pages = state["pages"].as_array_mut().unwrap();
     let count = pages.len();
     if pages.is_empty() && !matches!(op, "new" | "search" | "import") { return Err("请先打开书页".into()); }
+    if matches!(op,"edit" | "delete" | "undo") && req["expectedHead"].is_number()
+        && pages[id]["head"] != req["expectedHead"] {
+        return Err("后台已更新正文，请先查看最新版本".into());
+    }
     let target = match op {
         "import" => {
             let source = &req["origin"];
@@ -160,7 +168,7 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
                 pages.len()-1
             }
         }
-        "openTask" => pages.iter().position(|p| p["taskId"] == req["resultId"] && p["taskId"].is_string())
+        "openTask" => pages.iter().position(|p| contains_result(p,req["resultId"].as_str().unwrap_or("")))
             .ok_or("结果已删除")?,
         "open" => req["id"].as_u64().ok_or("页面不存在")? as usize,
         "new" | "edit" => {
@@ -243,11 +251,11 @@ fn run(db: &mut Connection, req: &Value) -> Result<Value> {
     let epoch = state["epoch"].clone();
     let old_count = state["pages"].as_array().unwrap().len();
     if let Some(task) = background {
-        if !matches!(req["op"].as_str(), Some("search" | "research" | "summary")) {
+        if !matches!(req["op"].as_str(), Some("search" | "research" | "summary" | "adopt")) {
             return Err("不支持后台修改正文".into());
         }
         let pages = state["pages"].as_array().unwrap();
-        if pages.iter().any(|p| p["taskId"] == task) { return Ok(state); }
+        if pages.iter().any(|p| contains_result(p,task)) { return Ok(state); }
         if req["op"] != "search" && req["preview"].is_null() {
             let key = req["sourceKey"].as_str().ok_or("缺少来源书页")?;
             let index = pages.iter().enumerate().position(|(i,p)| {
@@ -281,11 +289,16 @@ fn run(db: &mut Connection, req: &Value) -> Result<Value> {
     apply(&mut state,req)?;
     if let Some(task) = background {
         let index = state["current"].as_u64().unwrap() as usize;
-        state["pages"][index]["taskId"] = json!(task);
+        if req["op"]=="adopt" {
+            let version = head(&state["pages"][index]);
+            state["pages"][index]["versions"][version]["taskId"]=json!(task);
+        } else {
+            state["pages"][index]["taskId"] = json!(task);
+        }
         for i in old_count..=index {
             state["pages"][i]["scrollKey"] = json!(format!("task:{task}:{i}"));
         }
-        // Only appended rows changed. Foreground operations still target the same page.
+        // Appending pages or versions never changes the foreground page identity.
         if !previous.is_null() { state["current"] = previous; }
         state["epoch"] = epoch;
     }
@@ -417,6 +430,27 @@ mod tests {
         assert!(apply(&mut s,&req).is_err());
         apply(&mut s,&json!({"op":"undo","epoch":2})).unwrap();
         assert_eq!(body(&s["pages"][0]),"原文");
+    }
+
+    #[test]
+    fn background_adoption_does_not_redirect_or_overwrite() {
+        let mut db=Connection::open_in_memory().unwrap();
+        let mut state=branch();
+        state["pages"][1]["scrollKey"]=json!("child");
+        run(&mut db,&json!({"op":"read"})).unwrap();
+        db.execute("INSERT INTO notebook VALUES (1,?1)",[state.to_string()]).unwrap();
+        let req=json!({"op":"adopt","sourceKey":"child","sourceVersion":0,"taskId":"merge",
+            "whole":true,"analysis":{"content":"新内容"}});
+        let result=run(&mut db,&req).unwrap();
+        assert_eq!(result["current"],1);
+        assert_eq!(body(&result["pages"][0]),"新内容");
+        assert_eq!(run(&mut db,&req).unwrap(),result);
+        let mut other=req.clone();
+        other["taskId"]=json!("other");
+        assert!(run(&mut db,&other).is_err());
+        let opened=run(&mut db,&json!({"op":"openTask","resultId":"merge","epoch":1})).unwrap();
+        assert_eq!(opened["current"],0);
+        assert!(run(&mut db,&json!({"op":"edit","text":"stale","epoch":2,"expectedHead":0})).is_err());
     }
 
     #[test]
