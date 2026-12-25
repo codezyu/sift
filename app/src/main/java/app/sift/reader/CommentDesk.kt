@@ -85,7 +85,7 @@ class CommentDesk(private val host: Activity, private val scope:CoroutineScope, 
                 }
                 update()
                 if (rows.isEmpty() || keys.pool(Service.ANALYSIS).names.isEmpty()) return@launch
-                val answer=TaskCapacity.run(host) {
+                val answer=TaskCapacity.run(host,true) {
                     withContext(Dispatchers.IO) {
                         summarizeBatch(item.title,rows,PromptSettings.text(host,"comments"),ModelTransport(keys)::post)
                     }

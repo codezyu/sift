@@ -113,8 +113,15 @@ class ReaderActivity : Activity() {
     }
 
     private fun updateTasks(all:List<WorkInfo>) {
+        val feeds = all.filter { it.feedSource()!=null }
+        val signature = feeds.joinToString { it.id.toString()+it.state.name }
+        if (signature!=lastFeedStatus) {
+            lastFeedStatus=signature
+            feed.loading=feeds.any { !it.state.isFinished }
+            if (feed.container!=null) displayRecommendations()
+        }
         visibleTasks = all.filter { it.state != WorkInfo.State.CANCELLED && !dismissed.contains(it.id.toString()) &&
-            !(it.state==WorkInfo.State.SUCCEEDED && "op:tags" in it.tags) }
+            !(it.state==WorkInfo.State.SUCCEEDED && ("op:tags" in it.tags || it.feedSource()!=null)) }
         if (!busy && !reading && tab==Tab.LIBRARY && all.any { "op:tags" in it.tags && it.state==WorkInfo.State.SUCCEEDED &&
                 !dismissed.contains(it.id.toString()) }) {
             val cleared = dismissed.edit()
@@ -167,8 +174,12 @@ class ReaderActivity : Activity() {
                 .setNeutralButton("移除") { _,_ -> dismissTask(info) }
                 .setPositiveButton("重试") { _,_ ->
                     try {
-                        val args = JSONObject(ResearchWorker.file(this,task).readText())
-                        ResearchWorker.queue(this,args)
+                        val source=info.feedSource()
+                        if (source!=null) recommendations.enqueue(source,true)
+                        else {
+                            val args = JSONObject(ResearchWorker.file(this,task).readText())
+                            ResearchWorker.queue(this,args)
+                        }
                         dismissTask(info)
                     } catch (_:Exception) { message("无法恢复任务，请重新选择原文") }
                 }.show()
@@ -692,10 +703,43 @@ class ReaderActivity : Activity() {
     }
     private val zhihu by lazy { ZhihuSession(this) }
     private val comments by lazy { CommentDesk(this,scope,zhihu) }
+    private val recommendations by lazy { Recommendations(applicationContext) }
+    private val sources = listOf(ZHIHU,TOPICS)
+    private var feedRead:Job? = null
+    private var lastFeedStatus = ""
+    private fun WorkInfo.feedSource()=sources.firstOrNull { "op:$it" in tags }
+    private fun displayRecommendations() {
+        feedRead?.cancel()
+        feedRead = scope.launch {
+            val prefs=recommendations.prefs
+            val excluded=(0 until pages.length()).mapNotNull { pages.getJSONObject(it).optJSONObject("origin")?.optString("key") }.toSet()
+            feed.items = withContext(Dispatchers.IO) {
+                val read=history.list().map { it.optString("key") }.toSet()
+                mixedFeed(recommendations.read(ZHIHU),recommendations.read(TOPICS),prefs.getInt("ads",1)==2)
+                    .filterNot { it.key in excluded || it.key in read }
+            }
+            val enabled=sources.filter { recommendations.enabled(it) }
+            val notes = enabled.mapNotNull { prefs.getString("note:$it",null) }.filter { it.isNotBlank() }
+            feed.note = when {
+                enabled.isEmpty() -> "在设置 → 推荐管理中选择信息源。"
+                feed.loading -> "后台更新中，可继续阅读"
+                notes.isNotEmpty() -> notes.joinToString("\n")
+                feed.items.isEmpty() -> "暂无新内容"
+                else -> ""
+            }
+            paintCards(feed)
+        }
+    }
+    private fun refreshRecommendations(force:Boolean) {
+        feed.started=true
+        recommendations.schedule()
+        for (source in sources) recommendations.enqueue(source,force)
+        displayRecommendations()
+    }
     private val feed = FeedState()
     private val results = FeedState()
     private class FeedState {
-        var items = emptyList<ZhihuCard>()
+        var items = emptyList<FeedEntry>()
         var note = ""
         var term = ""
         var loading = false
@@ -708,6 +752,7 @@ class ReaderActivity : Activity() {
     private var tabScroll: ScrollView? = null
     private val offsets = mutableMapOf<Tab,Int>()
     private fun fetchCards(list:FeedState, term:String = "") {
+        if (list === feed) { refreshRecommendations(true); return }
         if (list.loading) return
         list.started = true
         list.loading = true
@@ -717,8 +762,8 @@ class ReaderActivity : Activity() {
         paintCards(list)
         list.job = scope.launch {
             try {
-                val response = zhihu.fetch(if (term.isEmpty()) ZhihuFeed.RECOMMEND else ZhihuSite.search(term))
-                list.items = withContext(Dispatchers.Default) { ZhihuFeed.cards(response) }
+                val response = zhihu.fetch(ZhihuSite.search(term))
+                list.items = withContext(Dispatchers.Default) { ZhihuFeed.cards(response).map { FeedEntry(zhihu=it) } }
                 list.note = if (list.items.isEmpty()) "暂时没有可阅读的回答或文章" else ""
             } catch (e:CancellationException) { throw e }
             catch (e:LoginNeeded) { list.note = e.message.orEmpty()+" 请前往设置 → 知乎账号。" }
@@ -736,10 +781,11 @@ class ReaderActivity : Activity() {
         val bar = stack(true)
         if (list === feed) bar.addView(label("发现",16,clay),LinearLayout.LayoutParams(0,-2,1f))
         else bar.addView(label("搜索结果 · "+list.term,16,clay),LinearLayout.LayoutParams(0,-2,1f))
-        if (!list.loading) bar.addView(action(if (list === feed) "刷新知乎" else "刷新") { fetchCards(list,list.term) })
+        if (!list.loading) bar.addView(action("刷新") { fetchCards(list,list.term) })
         panel.addView(bar)
         if (list.note.isNotEmpty()) panel.addView(label(list.note,14,muted).apply { setPadding(0,dp(10),0,dp(12)) })
         for (item in list.items) {
+            val z = item.zhihu
             val card = stack().apply {
                 setPadding(dp(16),dp(16),dp(16),dp(14))
                 background = android.graphics.drawable.GradientDrawable().apply {
@@ -748,27 +794,30 @@ class ReaderActivity : Activity() {
                     cornerRadius = dp(12).toFloat()
                 }
                 isFocusable = true
-                setOnClickListener { readZhihu(item) }
+                setOnClickListener { if (z!=null) readZhihu(z,prepared=item.article) else item.web?.let { readSource(it) } }
             }
+            if (item.ad && z!=null) card.addView(label("广告软文 · AI 判断",13,clay))
             card.addView(label(item.title,19).apply { typeface = Typeface.DEFAULT_BOLD })
             val middle = stack(true).apply { setPadding(0,dp(10),0,dp(12)) }
-            middle.addView(label(item.excerpt,15,muted).apply {
+            middle.addView(label((if (item.summary.isNotEmpty()) "AI 摘要 · " else "")+item.description,15,muted).apply {
                 maxLines = 3
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 setLineSpacing(0f,1.25f)
             },LinearLayout.LayoutParams(0,-2,1f))
-            item.thumbnail?.let { url ->
+            z?.thumbnail?.let { url ->
                 val pic = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; load(url) { addHeader("Referer",ZhihuSite.HOME); error(android.R.drawable.ic_menu_gallery) } }
                 middle.addView(pic,LinearLayout.LayoutParams(dp(84),dp(68)).apply { leftMargin=dp(10) })
             }
             card.addView(middle)
-            val read = if (savedIndex(item) >= 0) "  ·  继续阅读" else ""
+            val read = if (z!=null && savedIndex(z) >= 0) "  ·  继续阅读" else ""
             val byline = stack(true)
-            byline.addView(label(item.author+"  ·  "+item.kind+"  ·  "+item.votes+" 赞同"+read,13,muted).apply {
+            val meta = if (z!=null) z.author+"  ·  "+z.kind+"  ·  "+z.votes+" 赞同"+read else
+                Uri.parse(item.url).host.orEmpty()+"  "+item.web?.optString("published_at").orEmpty().take(10)
+            byline.addView(label(meta,13,muted).apply {
                 maxLines = 2
                 ellipsize = android.text.TextUtils.TruncateAt.END
             },LinearLayout.LayoutParams(0,-2,1f))
-            byline.addView(label(if (list === feed) "知乎推荐" else "知乎搜索",12,clay).apply {
+            byline.addView(label(if (z==null) "DeepSeek 主题" else if (list === feed) "知乎推荐" else "知乎搜索",12,clay).apply {
                 setPadding(dp(8),dp(4),dp(8),dp(4))
                 background = android.graphics.drawable.GradientDrawable().apply {
                     cornerRadius = dp(6).toFloat()
@@ -783,7 +832,7 @@ class ReaderActivity : Activity() {
         pages.getJSONObject(it).optJSONObject("origin")?.optString("key") == item.key
     } ?: -1
 
-    private fun readZhihu(item:ZhihuCard, visible:JSONObject? = null) {
+    private fun readZhihu(item:ZhihuCard, visible:JSONObject? = null, prepared:JSONObject? = null) {
         if (busy || opening?.isActive == true) return
         val saved = savedIndex(item)
         if (saved >= 0) { open(saved); return }
@@ -791,8 +840,10 @@ class ReaderActivity : Activity() {
             .setNegativeButton("取消") { _,_ -> opening?.cancel() }.setCancelable(false).show()
         opening = scope.launch {
             try {
-                val detail = visible ?: item.supplied ?: zhihu.fetch(item.detail)
-                val data = withContext(Dispatchers.Default) { ZhihuFeed.article(item,detail) }
+                val data = prepared ?: run {
+                    val detail = visible ?: item.supplied ?: zhihu.fetch(item.detail)
+                    withContext(Dispatchers.Default) { ZhihuFeed.article(item,detail) }
+                }
                 comments.start(item)
                 tabScroll?.let { offsets[tab] = it.scrollY }
                 preview = data
@@ -840,6 +891,7 @@ class ReaderActivity : Activity() {
             if (resultCode == RESULT_OK && item != null) readZhihu(item)
         }
         if (requestCode == 61) {
+            recommendations.invalidate(ZHIHU)
             for (list in listOf(feed,results)) {
                 list.job?.cancel()
                 list.items = emptyList()
@@ -1010,7 +1062,7 @@ class ReaderActivity : Activity() {
                 val panel = stack()
                 feed.container = panel
                 content.addView(panel)
-                if (feed.started) paintCards(feed) else fetchCards(feed)
+                if (feed.started) displayRecommendations() else refreshRecommendations(false)
             }
             Tab.LIBRARY -> {
                 content.addView(primary("新建书页") { edit(true) })
@@ -1095,6 +1147,9 @@ class ReaderActivity : Activity() {
             }
             Tab.SETTINGS -> {
                 section("研究与阅读")
+                row("推荐管理","信息源、兴趣主题、自动更新与广告过滤") {
+                    RecommendationSettings.show(this,recommendations) { feed.started=false; refreshRecommendations(true) }
+                }
                 for (service in Service.entries) {
                     val info = try {
                         val pool = keys.pool(service)

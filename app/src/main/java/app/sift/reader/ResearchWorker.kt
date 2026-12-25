@@ -42,7 +42,7 @@ class ResearchWorker(context: Context, params: WorkerParameters) : CoroutineWork
             },cleanup)
         }
     }
-    override suspend fun doWork(): Result = TaskCapacity.run(applicationContext) { executeTask() }
+    override suspend fun doWork(): Result = TaskCapacity.run(applicationContext, "op:tags" in tags) { executeTask() }
     private suspend fun executeTask(): Result = withContext(Dispatchers.IO) {
         val input = file(applicationContext,id.toString())
         val path = applicationContext.filesDir.resolve("reading-demo.db").path
@@ -99,20 +99,35 @@ object TaskCapacity {
         prefs(context).edit().putInt("parallel",value).apply()
         changes.value++
     }
-    suspend fun <T> run(context:Context, operation:suspend ()->T):T {
-        while (true) {
-            val observed = changes.value
-            val acquired = synchronized(this) {
-                if (active >= limit(context)) false else { active++; true }
-            }
-            if (acquired) break
-            changes.first { it!=observed }
-        }
+    private class Waiter(val background:Boolean, val since:Long=android.os.SystemClock.elapsedRealtime())
+    private val waiting=mutableListOf<Waiter>()
+    suspend fun <T> run(context:Context, background:Boolean=false, operation:suspend ()->T):T {
+        val token=Waiter(background)
+        var acquired=false
+        synchronized(this) { waiting.add(token) }
         try {
+            while (!acquired) {
+                val observed = changes.value
+                synchronized(this) {
+                    val oldest=waiting.first()
+                    val next = if (android.os.SystemClock.elapsedRealtime()-oldest.since>60000) oldest
+                        else waiting.firstOrNull { !it.background } ?: oldest
+                    if (active<limit(context) && next===token) {
+                        active++
+                        acquired=true
+                        waiting.remove(token)
+                        changes.value++
+                    }
+                }
+                if (!acquired) changes.first { it!=observed }
+            }
             currentCoroutineContext().ensureActive()
             return operation()
         } finally {
-            synchronized(this) { active--; changes.value++ }
+            synchronized(this) {
+                if (acquired) active-- else waiting.remove(token)
+                changes.value++
+            }
         }
     }
 }
