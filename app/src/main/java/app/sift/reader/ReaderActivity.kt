@@ -101,11 +101,14 @@ class ReaderActivity : Activity() {
     private val dismissed by lazy { getSharedPreferences("dismissed",MODE_PRIVATE) }
     private var banner: TextView? = null
     private var visibleTasks = listOf<WorkInfo>()
+    private var queueAdapter:ArrayAdapter<String>? = null
+    private var queueRows=emptyList<WorkInfo>()
     private val observer = Observer<List<WorkInfo>> { updateTasks(it.orEmpty()) }
 
     override fun onStart() {
         super.onStart()
         jobs.observeForever(observer)
+        if (feed.started && !reading && tab==Tab.HOME && recommendations.shouldUpdate()) refreshRecommendations(false)
     }
     override fun onStop() {
         jobs.removeObserver(observer)
@@ -130,6 +133,7 @@ class ReaderActivity : Activity() {
             cleared.apply()
             request("read")
         }
+        updateQueueRows()
         val bar = banner ?: return
         bar.visibility = if (visibleTasks.isEmpty()) View.GONE else View.VISIBLE
         val ready = visibleTasks.count { it.state==WorkInfo.State.SUCCEEDED }
@@ -148,18 +152,41 @@ class ReaderActivity : Activity() {
         updateTasks(visibleTasks)
     }
 
-    private fun taskMenu() {
-        val tasks = visibleTasks
-        if (tasks.isEmpty()) { message("暂无后台任务"); return }
-        AlertDialog.Builder(this).setTitle("后台任务").setItems(tasks.map {
-            val status = when (it.state) {
+    private fun updateQueueRows() {
+        val adapter=queueAdapter ?: return
+        queueRows=visibleTasks.sortedBy { when {
+            it.state==WorkInfo.State.RUNNING -> 0
+            !it.state.isFinished -> 1
+            it.state==WorkInfo.State.FAILED -> 2
+            else -> 3
+        } }
+        adapter.setNotifyOnChange(false)
+        adapter.clear()
+        adapter.addAll(queueRows.map { task ->
+            val status=when(task.state) {
                 WorkInfo.State.SUCCEEDED -> "已完成"
-                WorkInfo.State.FAILED -> "未完成"
-                WorkInfo.State.RUNNING -> it.progress.getString("phase") ?: "排队中"
+                WorkInfo.State.FAILED -> "可重试"
+                WorkInfo.State.RUNNING -> task.progress.getString("phase") ?: "排队中"
                 else -> "等待网络或调度"
             }
-            status+" · "+it.tags.firstOrNull { tag -> tag.startsWith("label:") }.orEmpty().removePrefix("label:")
-        }.toTypedArray()) { _,i -> taskDetail(tasks[i]) }.show()
+            val title=task.tags.firstOrNull { it.startsWith("label:") }?.removePrefix("label:").orEmpty()
+            status+" · "+title
+        })
+        adapter.notifyDataSetChanged()
+    }
+
+    private fun taskMenu() {
+        if (visibleTasks.isEmpty()) { message("暂无后台任务"); return }
+        val adapter=ArrayAdapter<String>(this,android.R.layout.simple_list_item_1)
+        queueAdapter=adapter
+        updateQueueRows()
+        val dialog=AlertDialog.Builder(this).setTitle("后台任务 · 并发上限 "+TaskCapacity.limit(this))
+            .setAdapter(adapter) { _,i -> queueRows.getOrNull(i)?.let { taskDetail(it) } }
+            .setNegativeButton("关闭",null)
+            .setNeutralButton("清除已完成") { _,_ ->
+                visibleTasks.filter { it.state==WorkInfo.State.SUCCEEDED }.forEach { dismissTask(it) }
+            }.show()
+        dialog.setOnDismissListener { if (queueAdapter===adapter) { queueAdapter=null; queueRows=emptyList() } }
     }
 
     private fun taskDetail(info:WorkInfo) {
@@ -1062,7 +1089,7 @@ class ReaderActivity : Activity() {
                 val panel = stack()
                 feed.container = panel
                 content.addView(panel)
-                if (feed.started) displayRecommendations() else refreshRecommendations(false)
+                if (feed.started && !recommendations.shouldUpdate()) displayRecommendations() else refreshRecommendations(false)
             }
             Tab.LIBRARY -> {
                 content.addView(primary("新建书页") { edit(true) })
@@ -1148,7 +1175,7 @@ class ReaderActivity : Activity() {
             Tab.SETTINGS -> {
                 section("研究与阅读")
                 row("推荐管理","信息源、兴趣主题、自动更新与广告过滤") {
-                    RecommendationSettings.show(this,recommendations) { feed.started=false; refreshRecommendations(true) }
+                    RecommendationSettings.show(this,recommendations) { feed.started=false; refreshRecommendations(false) }
                 }
                 for (service in Service.entries) {
                     val info = try {

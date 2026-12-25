@@ -81,12 +81,20 @@ fun rankZhihu(cards:List<FeedEntry>, raw:String):List<FeedEntry> {
     }
 }
 
+internal suspend fun readableCard(card: ZhihuCard, load:suspend (String)->JSONObject):FeedEntry {
+    val detail = card.supplied ?: load(card.detail)
+    return FeedEntry(zhihu=card,article=ZhihuFeed.article(card,detail))
+}
+
 class Recommendations(private val context:Context) {
     val prefs=context.getSharedPreferences("recommendations",Context.MODE_PRIVATE)
     private val work=WorkManager.getInstance(context)
     private fun cache(source:String)=File(context.cacheDir,"$source.json")
     fun enabled(source:String)=prefs.getBoolean(source,source==ZHIHU)
     private fun today()=LocalDate.now().toString()
+    fun shouldUpdate():Boolean = prefs.getBoolean("daily",true) && listOf(ZHIHU,TOPICS).any {
+        enabled(it) && prefs.getString("date:$it",null)!=today()
+    }
     fun revision(source:String)=prefs.getInt("revision:$source",0)
     fun invalidate(source:String) {
         prefs.edit().putInt("revision:$source",revision(source)+1).remove("date:$source")
@@ -96,7 +104,8 @@ class Recommendations(private val context:Context) {
     }
     fun enqueue(source:String,force:Boolean=false) {
         if (!enabled(source)) return
-        if (!force && prefs.getString("date:$source",null)==today() && cache(source).exists()) return
+        if (!force && cache(source).exists() &&
+            (!prefs.getBoolean("daily",true) || prefs.getString("date:$source",null)==today())) return
         val request=OneTimeWorkRequestBuilder<FeedWorker>()
             .addTag(ResearchWorker.TAG).addTag("op:$source")
             .addTag("label:"+if (source==ZHIHU) "知乎推荐" else "主题推荐")
@@ -167,13 +176,12 @@ class FeedWorker(ctx:Context,params:WorkerParameters):CoroutineWorker(ctx,params
             currentCoroutineContext().ensureActive()
             setProgress(workDataOf("phase" to "检查知乎正文 "+(n+1)+"/"+candidates.size))
             val detail = try {
-                val raw=card.supplied ?: fetch(card.detail)
-                ZhihuFeed.article(card,raw)
+                readableCard(card,::fetch)
             } catch(e:CancellationException) { throw e }
-            catch(e:LoginNeeded) { throw e }
+            catch(e:LoginNeeded) { if (cards.isEmpty()) throw e else break }
             catch(e:ReaderError) { if (e.explanation.contains("频繁")) break else continue }
             catch(_:Exception) { continue }
-            cards.add(FeedEntry(zhihu=card,article=detail))
+            cards.add(detail)
         }
         if (cards.isEmpty()) return cards to "暂无新的可读知乎文章"
         if (rec.prefs.getInt("ads",1)==0) return cards to ""
@@ -212,7 +220,7 @@ class FeedWorker(ctx:Context,params:WorkerParameters):CoroutineWorker(ctx,params
                 items to if (items.isEmpty()) "主题暂无新来源" else ""
             }
             currentCoroutineContext().ensureActive()
-            val keep = if (entries.isEmpty()) rec.read(source) else entries
+            val keep = if (entries.isEmpty() && rec.prefs.getString("date:$source",null)==LocalDate.now().toString()) rec.read(source) else entries
             rec.store(source,revision,keep,note)
             Result.success()
         } catch (e:CancellationException) { throw e }
