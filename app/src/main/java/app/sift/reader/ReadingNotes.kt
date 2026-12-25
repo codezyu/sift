@@ -54,5 +54,51 @@ class ReadingNotes(val body:String, children:List<Pair<Int,JSONObject>>, density
         (position-it.begin).coerceIn(0,it.end-it.begin)
     }
     fun displayOffset(position:Int):Int = position+inserts.filter { it.anchor<position }.sumOf { it.end-it.begin }
+    fun markChanges(old:String,start:Int,length:Int) {
+        val end = start+length
+        val priorEnd = old.length-(body.length-end)
+        if (start !in 0..priorEnd || priorEnd>old.length || end>body.length) return
+        val oldPart = old.substring(start,priorEnd)
+        val newPart = body.substring(start,end)
+        val changed = BooleanArray(length) { true }
+        // Bound memory for whole-article rewrites. Ordinary paragraphs use
+        // a character diff so edits in Chinese do not depend on whitespace.
+        val m = oldPart.length
+        if (m.toLong()*length<=400000 && m>0 && length>0) {
+            val lcs = Array(m+1) { IntArray(length+1) }
+            for (i in 1..m) for (j in 1..length) {
+                lcs[i][j] = if (oldPart[i-1]==newPart[j-1]) 1+lcs[i-1][j-1] else maxOf(lcs[i-1][j],lcs[i][j-1])
+            }
+            var i=m
+            var j=length
+            while (i>0 && j>0) {
+                if (oldPart[i-1]==newPart[j-1]) { changed[j-1]=false; i--; j-- }
+                else if (lcs[i-1][j]>=lcs[i][j-1]) i-- else j--
+            }
+        } else {
+            val lines = oldPart.lines().toHashSet()
+            var index=0
+            for (line in newPart.lines()) {
+                if (line in lines) changed.fill(false,index,index+line.length)
+                index+=line.length+1
+            }
+        }
+        for (i in 1 until length) if (newPart[i].isLowSurrogate() && changed[i]!=changed[i-1]) {
+            changed[i]=true
+            changed[i-1]=true
+        }
+        var run = -1
+        for (i in 0..length) {
+            val boundary = inserts.any { it.anchor==i+start }
+            if (run>=0 && (i==length || !changed[i] || boundary)) {
+                val from=displayOffset(start+run)+inserts.filter { it.anchor==start+run }.sumOf { it.end-it.begin }
+                val to=displayOffset(start+i)
+                display.setSpan(BackgroundColorSpan(Color.rgb(251,228,198)),from,to,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                display.setSpan(ForegroundColorSpan(Color.rgb(129,55,32)),from,to,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                run=-1
+            }
+            if (i<length && changed[i] && run<0) run=i
+        }
+    }
     fun childAt(position:Int) = inserts.firstOrNull { position in it.begin until it.end }?.index
 }

@@ -3,28 +3,37 @@ package app.sift.reader
 import android.content.Context
 import androidx.work.*
 import kotlinx.coroutines.*
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import java.io.File
 
 class ResearchWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context,params) {
     companion object {
-        private val slots = Semaphore(3)
+
         const val TAG = "sift-research"
         fun file(context: Context, id: String) = File(context.noBackupFilesDir,"research-$id.json")
         fun queue(context: Context, args: JSONObject) {
+            val signature = listOf("op","sourceKey","sourceVersion","start","end","whole","question","searchOnly")
+                .map { args.optString(it) } + listOf(args.optJSONObject("preview")?.optJSONObject("origin")?.optString("key").orEmpty())
+            val name = "sift-" + java.util.UUID.nameUUIDFromBytes(org.json.JSONArray(signature).toString().toByteArray())
             val work = OneTimeWorkRequestBuilder<ResearchWorker>()
                 .addTag(TAG)
                 .addTag("label:"+args.optString("taskLabel").ifBlank { args.optString("question") }.take(30))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .build()
             args.put("taskId",work.id.toString())
-            file(context,work.id.toString()).writeText(args.toString())
-            WorkManager.getInstance(context).enqueue(work)
+            val manager = WorkManager.getInstance(context)
+            val input = file(context,work.id.toString())
+            input.writeText(args.toString())
+            val cleanup = java.util.concurrent.Executor { kotlinx.coroutines.Dispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext,it) }
+            manager.enqueueUniqueWork(name,ExistingWorkPolicy.KEEP,work).result.addListener({
+                val info = manager.getWorkInfoById(work.id)
+                info.addListener({ if (runCatching { info.get() }.getOrNull()==null) input.delete() },cleanup)
+            },cleanup)
         }
     }
-    override suspend fun doWork(): Result = slots.withPermit { executeTask() }
+    override suspend fun doWork(): Result = TaskCapacity.run(applicationContext) { executeTask() }
     private suspend fun executeTask(): Result = withContext(Dispatchers.IO) {
         val input = file(applicationContext,id.toString())
         val path = applicationContext.filesDir.resolve("reading-demo.db").path
@@ -44,7 +53,7 @@ class ResearchWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 }
                 return@withContext Result.failure(workDataOf("error" to "任务曾中断，请确认后再试，避免重复计费。"))
             }
-            val args = JSONObject(input.readText())
+            val args = JSONObject(input.readText()).put("compact",true)
             val transport = ModelTransport(ApiKeys(applicationContext))
             val job = currentCoroutineContext().job
             val client = ResearchClient(path,transport::post)
@@ -64,6 +73,36 @@ class ResearchWorker(context: Context, params: WorkerParameters) : CoroutineWork
             Result.failure(workDataOf("error" to e.explanation))
         } catch (_: Exception) {
             Result.failure(workDataOf("error" to "后台处理失败，请检查网络或重新选择原文"))
+        }
+    }
+}
+
+// The OS schedules workers. This process-wide gate limits chargeable requests
+// even while the user changes the limit. Never preempt in-flight requests.
+object TaskCapacity {
+    private val changes = MutableStateFlow(0L)
+    private var active = 0
+    private fun prefs(context:Context) = context.getSharedPreferences("tasks",Context.MODE_PRIVATE)
+    fun limit(context:Context) = prefs(context).getInt("parallel",3).coerceIn(1,8)
+    @Synchronized fun configure(context:Context, value:Int) {
+        require(value in 1..8)
+        prefs(context).edit().putInt("parallel",value).apply()
+        changes.value++
+    }
+    suspend fun <T> run(context:Context, operation:suspend ()->T):T {
+        while (true) {
+            val observed = changes.value
+            val acquired = synchronized(this) {
+                if (active >= limit(context)) false else { active++; true }
+            }
+            if (acquired) break
+            changes.first { it!=observed }
+        }
+        try {
+            currentCoroutineContext().ensureActive()
+            return operation()
+        } finally {
+            synchronized(this) { active--; changes.value++ }
         }
     }
 }

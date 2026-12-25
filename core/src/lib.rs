@@ -306,6 +306,9 @@ fn run(db: &mut Connection, req: &Value) -> Result<Value> {
         tx.execute("INSERT OR REPLACE INTO notebook VALUES (1,?1)",[state.to_string()])?;
     }
     tx.commit()?;
+    if background.is_some() && req["compact"]==true {
+        return Ok(json!({"saved":true}));
+    }
     Ok(state)
 }
 

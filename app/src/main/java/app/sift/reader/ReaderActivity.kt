@@ -171,7 +171,26 @@ class ReaderActivity : Activity() {
         }
     }
 
-    private fun request(op: String, args: JSONObject = JSONObject()) {
+    private fun request(op: String, args: JSONObject = JSONObject(), force:Boolean = false) {
+        if (!force && preview==null && op in setOf("search","summary","research")) {
+            val existing = (pages.length()-1 downTo 0).firstOrNull { n ->
+                val candidate = pages.getJSONObject(n)
+                if (op=="search") candidate.has("evidence") && !candidate.has("parent") &&
+                    candidate.optString("question")==args.optString("question")
+                else candidate.optInt("parent",-1)==id && candidate.optInt("base",-1)==page.getInt("head") &&
+                    candidate.optBoolean("summary")==(op=="summary") &&
+                    candidate.optString("question")==args.optString("question") &&
+                    candidate.optString("quote")==if (args.optBoolean("whole")) version.getString("text")
+                        else version.getString("text").substring(args.getInt("start"),args.getInt("end"))
+            }
+            if (existing!=null) {
+                AlertDialog.Builder(this).setTitle("已有研究结果").setMessage("打开已有结果无需再请求模型。")
+                    .setPositiveButton("直接阅读") { _,_ -> open(existing) }
+                    .setNeutralButton("重新研究") { _,_ -> request(op,args,true) }
+                    .setNegativeButton("取消",null).show()
+                return
+            }
+        }
         if (busy) return
         if (op == "research" || op == "summary") preview?.let { args.put("preview",it) }
         val remote = op in setOf("search","research","adopt","summary")
@@ -312,7 +331,6 @@ class ReaderActivity : Activity() {
         if (preview != null) {
             bar.addView(action("加入书库") { preview?.let { request("import",JSONObject(it.toString())) } })
         } else {
-            bar.addView(action("书库") { library() })
             bar.addView(action("更多") { menu() })
         }
         root.addView(bar)
@@ -360,11 +378,6 @@ class ReaderActivity : Activity() {
             children,resources.displayMetrics.density)
         val text = notes.display
         val source = version.optJSONObject("source")
-        if (highlight && source != null) {
-            val start = source.getInt("start")
-            text.setSpan(BackgroundColorSpan(Color.rgb(248,224,194)),notes.displayOffset(start),
-                notes.displayOffset(start+source.getInt("length")),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
         val article = label(text,19).apply {
             typeface = Typeface.SERIF
             setLineSpacing(0f,1.64f)
@@ -383,6 +396,20 @@ class ReaderActivity : Activity() {
             article.setOnClickListener { if (!article.hasSelection()) tapped?.let { open(it) } }
         }
         content.addView(article)
+        if (source != null && !original && positions.getBoolean("highlight",true)) {
+            val previous = page.getJSONArray("versions").getJSONObject(version.getInt("previous")).getString("text")
+            val start = source.getInt("start")
+            val length = source.getInt("length")
+            scope.launch {
+                withContext(Dispatchers.Default) { notes.markChanges(previous,start,length) }
+                val live = article.text as? Spannable ?: return@launch
+                if (live !== text && article.isAttachedToWindow) {
+                    for (span in text.getSpans(0,text.length,android.text.style.CharacterStyle::class.java)) {
+                        if (live.getSpanStart(span)<0) live.setSpan(span,text.getSpanStart(span),text.getSpanEnd(span),text.getSpanFlags(span))
+                    }
+                }
+            }
+        }
         val retry = action("图片加载失败 · 点此重试") {}
         retry.visibility = View.GONE
         content.addView(retry)
@@ -428,10 +455,6 @@ class ReaderActivity : Activity() {
             if (highlight && source != null && layout != null) {
                 val line = layout.getLineForOffset(notes.displayOffset(source.getInt("start")))
                 reader.scrollTo(0,article.top + layout.getLineTop(line) - dp(90))
-                article.postDelayed({
-                    val live = article.text as? Spannable ?: return@postDelayed
-                    live.getSpans(0,live.length,BackgroundColorSpan::class.java).forEach { live.removeSpan(it) }
-                },6500)
             } else reader.scrollTo(0,saved)
         }
     }
@@ -948,7 +971,22 @@ class ReaderActivity : Activity() {
                     startActivityForResult(Intent(this,ZhihuActivity::class.java),61)
                 }
                 content.addView(label("联网深搜会发送选区和上下文，全文问题和摘要会发送全文。采纳时只发送选中材料及目标段落。密钥保存在本机，按任务指定或跟随渠道默认路由。",13,muted).apply { setPadding(0,dp(14),0,0) })
+                section("任务队列")
                 row("后台任务","查看进度、重试或取消") { taskMenu() }
+                row("同时执行任务数","最多 "+TaskCapacity.limit(this)+" 项") {
+                    val picker = NumberPicker(this).apply {
+                        minValue = 1
+                        maxValue = 8
+                        value = TaskCapacity.limit(this@ReaderActivity)
+                        descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                    }
+                    AlertDialog.Builder(this).setTitle("同时执行任务数")
+                        .setMessage("调低上限不会中断正在执行的请求。实际并发数还取决于网络和系统调度。")
+                        .setView(picker).setNegativeButton("取消",null).setPositiveButton("保存") { _,_ ->
+                            TaskCapacity.configure(this,picker.value)
+                            render()
+                        }.show()
+                }
                 row("阅读历史","最近阅读的书页和临时文章") { historyDialog() }
                 section("关于 Sift")
                 val installed = packageManager.getPackageInfo(packageName,0).versionName
@@ -1063,7 +1101,7 @@ class ReaderActivity : Activity() {
     }
 
     private fun menu() {
-        AlertDialog.Builder(this).setItems(arrayOf("新建书页","查看原始版本","版本历史","书库与探索树","生成文章摘要","删除书页")) { _,i ->
+        AlertDialog.Builder(this).setItems(arrayOf("新建书页","查看原始版本","版本历史","探索树","生成文章摘要","删除书页",if (positions.getBoolean("highlight",true)) "隐藏融合标记" else "显示融合标记")) { _,i ->
             when (i) {
                 0 -> edit(true)
                 1 -> { savePosition(); original = true; render() }
@@ -1077,16 +1115,25 @@ class ReaderActivity : Activity() {
                 }
                 4 -> request("summary",JSONObject().put("whole",true).put("question","文章摘要"))
                 5 -> deletePage()
-                else -> library()
+                6 -> {
+                    savePosition()
+                    positions.edit().putBoolean("highlight",!positions.getBoolean("highlight",true)).apply()
+                    render()
+                }
+                else -> library(true)
             }
         }.show()
     }
-    private fun library() {
+    private fun library(currentOnly:Boolean = false) {
         val children = (0 until pages.length()).groupBy { pages.getJSONObject(it).optInt("parent",-1) }
         val pending = java.util.ArrayDeque<Pair<Int,Int>>()
         val order = mutableListOf<Int>()
         val labels = mutableListOf<String>()
-        children[-1]?.forEach { pending.push(it to 0) }
+        if (currentOnly) {
+            var root = id
+            while (pages.getJSONObject(root).has("parent")) root = pages.getJSONObject(root).getInt("parent")
+            pending.push(root to 0)
+        } else children[-1]?.forEach { pending.push(it to 0) }
         while (!pending.isEmpty()) {
             val (i,level) = pending.pop()
             order.add(i)
@@ -1094,9 +1141,9 @@ class ReaderActivity : Activity() {
                 pages.getJSONObject(i).getString("title") + (if (i == id) "  · 当前" else ""))
             children[i]?.forEach { pending.push(it to level+1) }
         }
-        AlertDialog.Builder(this).setTitle("书库与探索树").setItems(labels.toTypedArray()) { _,n ->
+        AlertDialog.Builder(this).setTitle(if (currentOnly) "本篇探索树" else "全部探索树").setItems(labels.toTypedArray()) { _,n ->
             open(order[n])
-        }.setPositiveButton("新建书页") { _,_ -> edit(true) }.show()
+        }.setPositiveButton("关闭",null).show()
     }
 }
 
