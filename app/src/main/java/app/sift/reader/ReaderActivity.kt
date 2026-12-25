@@ -385,15 +385,31 @@ class ReaderActivity : Activity() {
             highlightColor = Color.rgb(240,211,180)
             setTextClassifier(android.view.textclassifier.TextClassifier.NO_OP)
         }
-        if (children.isNotEmpty()) {
+        if (children.isNotEmpty() || page.has("origin")) {
             var tapped: Int? = null
+            var picture: ImageSpan? = null
             article.setOnTouchListener { _,event ->
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                    tapped = notes.childAt(article.getOffsetForPosition(event.x,event.y))
+                    val offset = article.getOffsetForPosition(event.x,event.y)
+                    tapped = notes.childAt(offset)
+                    val spans = article.text as? Spannable
+                    picture = spans?.getSpans(offset,offset,ImageSpan::class.java)?.firstOrNull { span ->
+                        val layout = article.layout
+                        val start = spans.getSpanStart(span)
+                        val line = layout.getLineForOffset(start)
+                        val left = article.totalPaddingLeft+layout.getPrimaryHorizontal(start)
+                        event.x in left..(left+span.drawable.bounds.width()) &&
+                            event.y.toInt()-article.totalPaddingTop in layout.getLineTop(line)..layout.getLineBottom(line)
+                    }
                 }
                 false
             }
-            article.setOnClickListener { if (!article.hasSelection()) tapped?.let { if (it<0 && source!=null) fusionDetail(source) else open(it) } }
+            article.setOnClickListener {
+                if (article.hasSelection()) return@setOnClickListener
+                val image = picture
+                if (image != null) showPicture(this,image)
+                else tapped?.let { if (it<0 && source!=null) fusionDetail(source) else open(it) }
+            }
         }
         content.addView(article)
         if (source != null && !original && positions.getBoolean("highlight",true)) {
@@ -508,7 +524,7 @@ class ReaderActivity : Activity() {
                     val w = drawable.intrinsicWidth.coerceIn(1,width)
                     val h = (drawable.intrinsicHeight.toFloat() * w / drawable.intrinsicWidth.coerceAtLeast(1)).toInt().coerceIn(1,dp(1400))
                     drawable.setBounds(0,0,w,h)
-                    spans.setSpan(ImageSpan(drawable),start,start+marker.length,Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    spans.setSpan(ImageSpan(drawable,url),start,start+marker.length,Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
                     success = true
                     break
                 }

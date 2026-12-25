@@ -1,0 +1,100 @@
+package app.sift.reader
+
+import android.app.Activity
+import android.app.Dialog
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.RectF
+import android.text.style.ImageSpan
+import android.view.*
+import android.widget.*
+import coil.load
+
+internal fun showPicture(host: Activity, picture: ImageSpan) {
+    val dialog = Dialog(host,android.R.style.Theme_Material_NoActionBar_Fullscreen)
+    val root = FrameLayout(host).apply { setBackgroundColor(Color.BLACK) }
+    val view = ZoomImage(host)
+    root.addView(view,FrameLayout.LayoutParams(-1,-1))
+    val pad = (20*host.resources.displayMetrics.density).toInt()
+    root.addView(TextView(host).apply {
+        text = "关闭"
+        textSize = 16f
+        setTextColor(Color.WHITE)
+        setBackgroundColor(0x66000000)
+        setPadding(pad,pad,pad,pad)
+        setOnClickListener { dialog.dismiss() }
+    },FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.END))
+    dialog.setContentView(root)
+    dialog.show()
+    val thumbnail = picture.drawable.constantState?.newDrawable(host.resources)?.mutate()
+    view.load(picture.source) {
+        addHeader("Referer",ZhihuSite.HOME)
+        size(2560,3200)
+        placeholder(thumbnail)
+        error(thumbnail)
+        listener(onSuccess={ _,_ -> view.fit() },onError={ _,_ -> view.fit() })
+    }
+}
+
+private class ZoomImage(host:Activity) : ImageView(host) {
+    private var zoom = 1f
+    private val transform = Matrix()
+    private val pinch = ScaleGestureDetector(context,object:ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScale(detector:ScaleGestureDetector):Boolean {
+            scale(zoom*detector.scaleFactor,detector.focusX,detector.focusY)
+            return true
+        }
+    })
+    private val taps = GestureDetector(context,object:GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(e:MotionEvent) = true
+        override fun onDoubleTap(e:MotionEvent):Boolean {
+            if (zoom>1.01f) fit() else scale(3f,e.x,e.y)
+            return true
+        }
+        override fun onScroll(e1:MotionEvent?,e2:MotionEvent,dx:Float,dy:Float):Boolean {
+            if (!pinch.isInProgress && e2.pointerCount==1) {
+                transform.postTranslate(-dx,-dy)
+                constrain()
+            }
+            return true
+        }
+    })
+    init { scaleType=ScaleType.MATRIX; contentDescription="图片，双击放大或还原" }
+
+    override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int) {
+        super.onSizeChanged(w,h,oldw,oldh)
+        fit()
+    }
+    fun fit() {
+        val d=drawable ?: return
+        if (width==0 || height==0 || d.intrinsicWidth<=0 || d.intrinsicHeight<=0) return
+        zoom=1f
+        transform.setRectToRect(RectF(0f,0f,d.intrinsicWidth.toFloat(),d.intrinsicHeight.toFloat()),
+            RectF(0f,0f,width.toFloat(),height.toFloat()),Matrix.ScaleToFit.CENTER)
+        imageMatrix=transform
+    }
+    private fun scale(target:Float,x:Float,y:Float) {
+        val value=target.coerceIn(1f,8f)
+        transform.postScale(value/zoom,value/zoom,x,y)
+        zoom=value
+        constrain()
+    }
+    private fun constrain() {
+        val d=drawable ?: return
+        val rect=RectF(0f,0f,d.intrinsicWidth.toFloat(),d.intrinsicHeight.toFloat())
+        transform.mapRect(rect)
+        fun shift(lo:Float,hi:Float,limit:Int) = when {
+            hi-lo<limit -> (limit-lo-hi)/2
+            lo>0 -> -lo
+            hi<limit -> limit-hi
+            else -> 0f
+        }
+        transform.postTranslate(shift(rect.left,rect.right,width),shift(rect.top,rect.bottom,height))
+        imageMatrix=transform
+    }
+    override fun onTouchEvent(event:MotionEvent):Boolean {
+        pinch.onTouchEvent(event)
+        taps.onTouchEvent(event)
+        return true
+    }
+}
