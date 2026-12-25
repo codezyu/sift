@@ -13,11 +13,12 @@ android {
         applicationId = "app.sift.reader"
         minSdk = 29
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.5.0"
+        versionCode = 11
+        versionName = "0.5.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     sourceSets.getByName("main") {
+        assets.srcDir("../core/prompts")
         java.srcDir("build/generated/bindings")
         jniLibs.srcDir("build/generated/native")
     }

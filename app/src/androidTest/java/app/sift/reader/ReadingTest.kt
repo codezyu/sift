@@ -6,6 +6,29 @@ import org.junit.Test
 import kotlinx.coroutines.async
 
 class ReadingTest {
+    @Test fun onlyNewestUnadoptedNoteStaysVisible() {
+        val pages = org.json.JSONArray("""[{"versions":[{}],"head":0},{"parent":0,"askedAt":22},{"parent":0,"askedAt":10}]""")
+        check(ReadingNotes.visibleBranches(pages,0,-1).single().first==1)
+        pages.getJSONObject(0).put("hideNotesThrough",23)
+        check(ReadingNotes.visibleBranches(pages,0,-1).isEmpty())
+        check(pages.length()==3)
+    }
+
+    @Test fun directAnswerUsesCustomPromptAndNoSearchTool() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file=java.io.File.createTempFile("direct",".db",context.cacheDir)
+        try {
+            val args=JSONObject("""{"op":"search","epoch":0,"question":"问题","direct":true,"prompts":{"direct":"按步骤回答"}}""")
+            val result=ResearchClient(file.path) { role,payload,_ ->
+                check(role==Role.DIRECT && !payload.has("tools"))
+                check(payload.getJSONArray("messages").getJSONObject(0).getString("content").contains("按步骤回答"))
+                JSONObject().put("content","回答")
+            }.execute(args) {}
+            val answer=result.getJSONArray("pages").getJSONObject(0)
+            check(answer.getBoolean("direct") && !answer.has("evidence"))
+        } finally { file.delete() }
+    }
+
     @Test fun replacementHasLocalDiffAndSource() {
         val child=JSONObject("""{"question":"补充","quote":"原句"}""")
         val source=JSONObject("""{"start":0,"length":5,"page":1}""")

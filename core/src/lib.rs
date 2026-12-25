@@ -183,6 +183,9 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
                 if req["tags"].is_array() && labels(&req["tags"])!=json!([]) {
                     pages[existing]["tags"]=labels(&req["tags"]);
                 }
+                if !req["implicit"].as_bool().unwrap_or(false) {
+                    pages[existing]["hideNotesThrough"]=req["askedAt"].clone();
+                }
                 existing
             } else {
                 let title = req["title"].as_str().ok_or("缺少标题")?;
@@ -225,12 +228,17 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
             let question = req["question"].as_str().unwrap_or("").trim();
             let title = if question.is_empty() { part } else { question };
             let mut child = research::article(title,req)?;
+            child["askedAt"] = req["askedAt"].clone();
             child["parent"] = json!(id);
             child["base"] = json!(head(p));
             child["quote"] = json!(part);
             child["question"] = json!(question);
             child["anchor"] = json!(end);
             child["focusStart"] = json!(body(p)[..end-part.len()].encode_utf16().count());
+            if op=="summary" {
+                let prev=pages[id]["hideNotesThrough"].as_u64().unwrap_or(0);
+                pages[id]["hideNotesThrough"]=json!(prev.max(req["askedAt"].as_u64().unwrap_or(0)));
+            }
             pages.push(child);
             pages.len()-1
         }
@@ -325,6 +333,7 @@ fn run(db: &mut Connection, req: &Value) -> Result<Value> {
         }
         let mut import = req["preview"].clone();
         import["op"] = json!("import");
+        import["implicit"]=json!(true);
         import["epoch"] = req["epoch"].clone();
         apply(&mut state,&import)?;
         state["epoch"] = req["epoch"].clone();

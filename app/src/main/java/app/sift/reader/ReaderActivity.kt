@@ -185,7 +185,8 @@ class ReaderActivity : Activity() {
         if (!force && preview==null && op in setOf("search","summary","research")) {
             val existing = (pages.length()-1 downTo 0).firstOrNull { n ->
                 val candidate = pages.getJSONObject(n)
-                if (op=="search") candidate.has("evidence") && !candidate.has("parent") &&
+                if (candidate.optBoolean("direct")!=args.optBoolean("direct")) return@firstOrNull false
+                if (op=="search") (candidate.has("evidence") || candidate.optBoolean("direct")) && !candidate.has("parent") &&
                     candidate.optString("question")==args.optString("question")
                 else candidate.optInt("parent",-1)==id && candidate.optInt("base",-1)==page.getInt("head") &&
                     candidate.optBoolean("summary")==(op=="summary") &&
@@ -221,7 +222,7 @@ class ReaderActivity : Activity() {
                 }
             }
             args.put("session",sessionKey)
-            val search = op == "search" || op == "research"
+            val search = !args.optBoolean("direct") && (op == "search" || op == "research")
             try {
                 val service = if (search && !args.has("searchMessage")) Service.SEARCH else Service.ANALYSIS
                 if (keys.pool(service).names.isEmpty()) {
@@ -233,7 +234,7 @@ class ReaderActivity : Activity() {
         }
         tabScroll?.let { offsets[tab] = it.scrollY }; busy = true
         savePosition()
-        args.put("op",op)
+        args.put("op",op).put("askedAt",System.currentTimeMillis())
         if (!args.has("epoch")) args.put("epoch",state.optLong("epoch"))
         if (op in setOf("edit","delete","undo")) args.put("expectedHead",page.getInt("head"))
         if (remote) {
@@ -364,6 +365,7 @@ class ReaderActivity : Activity() {
                 if (it.getString("key").startsWith("web:")) "网页原文 · 提取正文" else "知乎 · "+it.getString("kind")
             } else
             if (page.optBoolean("summary")) "文章摘要" else
+            if (page.optBoolean("direct")) "直接解答 · 未联网检索" else
             if (page.has("evidence")) (if (child) "联网研究   /   DeepSeek · 第 $depth 层" else "联网搜索   /   DeepSeek") else
             if (child) "研究笔记   /   第 $depth 层" else "我的书页",13,clay))
         content.addView(label(page.getString("title"),29).apply {
@@ -404,10 +406,9 @@ class ReaderActivity : Activity() {
             box.addView(label(top.getString("text"),17).apply { setLineSpacing(0f,1.35f) })
             content.addView(box,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(20) })
         }
-        val children = if (preview!=null || original) emptyList() else
-            (0 until pages.length()).filter { pages.getJSONObject(it).optInt("parent",-1)==id && !pages.getJSONObject(it).optBoolean("summary") }
-                .map { it to pages.getJSONObject(it) }
         val source = version.optJSONObject("source")
+        val children = if (preview!=null || original) emptyList() else
+            ReadingNotes.visibleBranches(pages,id,source?.optInt("page",-1) ?: -1)
         val notes = ReadingNotes(if (original) page.getString("original") else version.getString("text"),
             children,resources.displayMetrics.density,source)
         val text = notes.display
@@ -647,11 +648,21 @@ class ReaderActivity : Activity() {
             gravity = Gravity.TOP
         }
         form.addView(prompt)
+        val modes = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
+        val web = RadioButton(this).apply { this.id=View.generateViewId(); this.text="联网深搜" }
+        val direct = RadioButton(this).apply { this.id=View.generateViewId(); this.text="直接解答" }
+        modes.addView(web)
+        modes.addView(direct)
+        val defaultDirect = runCatching { keys.pool(Service.SEARCH).names.isEmpty() &&
+            keys.pool(Service.ANALYSIS).names.isNotEmpty() }.getOrDefault(false)
+        modes.check(if (defaultDirect) direct.id else web.id)
+        form.addView(modes)
+        form.addView(label("直接解答使用 OpenCode Go，不检索网页。",13,muted))
         AlertDialog.Builder(this).setTitle(if (whole) "全文提问" else "深搜选中内容")
             .setView(ScrollView(this).apply { addView(form) })
             .setNegativeButton("取消",null).setPositiveButton("开始深搜") { _,_ ->
                 val question = prompt.text.toString().trim()
-                range.put("start",selected.first).put("end",selected.second)
+                range.put("direct",direct.isChecked).put("start",selected.first).put("end",selected.second)
                 request("research",range.put("question",question).put("taskLabel",question.ifBlank { quote.text.toString() }.take(30)))
             }.show()
     }
@@ -1034,6 +1045,10 @@ class ReaderActivity : Activity() {
                     if (query.isBlank()) field.error = "请先输入问题"
                     else request("search",JSONObject().put("question",query.trim()))
                 })
+                content.addView(action("直接解答 · 不检索网页") {
+                    if (query.isBlank()) field.error = "请先输入问题"
+                    else request("search",JSONObject().put("question",query.trim()).put("direct",true))
+                })
                 content.addView(action("知乎站内搜索") {
                     if (query.isBlank()) field.error = "请先输入问题"
                     else fetchCards(results,query.trim())
@@ -1044,7 +1059,7 @@ class ReaderActivity : Activity() {
                 if (results.started) paintCards(results)
                 val history = (pages.length()-1 downTo 0).filter {
                     val item = pages.getJSONObject(it)
-                    item.has("evidence") && !item.has("parent")
+                    (item.has("evidence") || item.optBoolean("direct")) && !item.has("parent")
                 }
                 if (history.isNotEmpty()) section("最近搜索")
                 history.take(12).forEach { index ->
@@ -1065,6 +1080,7 @@ class ReaderActivity : Activity() {
                     startActivityForResult(Intent(this,ZhihuActivity::class.java),61)
                 }
                 content.addView(label("联网深搜会发送选区和上下文，全文问题和摘要会发送全文。采纳时只发送选中材料及目标段落。密钥保存在本机，按任务指定或跟随渠道默认路由。",13,muted).apply { setPadding(0,dp(14),0,0) })
+                row("提示词","自定义各项任务的模型指令") { PromptSettings.show(this) }
                 section("任务队列")
                 row("后台任务","查看进度、重试或取消") { taskMenu() }
                 row("同时执行任务数","最多 "+TaskCapacity.limit(this)+" 项") {

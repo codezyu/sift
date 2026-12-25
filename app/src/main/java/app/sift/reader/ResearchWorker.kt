@@ -18,7 +18,8 @@ class ResearchWorker(context: Context, params: WorkerParameters) : CoroutineWork
             queue(context,source.put("op","tags").put("taskLabel","自动标签"))
         }
         fun queue(context: Context, args: JSONObject) {
-            val signature = listOf("op","sourceKey","sourceVersion","start","end","whole","question","searchOnly")
+            if (!args.has("prompts")) args.put("prompts",PromptSettings.snapshot(context,args))
+            val signature = listOf("op","direct","prompts","sourceKey","sourceVersion","start","end","whole","question","searchOnly")
                 .map { args.optString(it) } + listOf(args.optJSONObject("preview")?.optJSONObject("origin")?.optString("key").orEmpty())
             val name = "sift-" + java.util.UUID.nameUUIDFromBytes(org.json.JSONArray(signature).toString().toByteArray())
             val work = OneTimeWorkRequestBuilder<ResearchWorker>()

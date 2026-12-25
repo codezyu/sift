@@ -1,0 +1,48 @@
+package app.sift.reader
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.widget.EditText
+import org.json.JSONObject
+
+object PromptSettings {
+    private val labels = linkedMapOf("common" to "通用写作风格","search" to "联网深搜","direct" to "直接解答",
+        "analysis" to "研究分析","summary" to "文章摘要","merge" to "采纳融合","tags" to "自动标签")
+    private fun prefs(ctx:Context) = ctx.getSharedPreferences("model-prompts",Context.MODE_PRIVATE)
+    fun snapshot(ctx:Context,args:JSONObject):JSONObject {
+        val names = when {
+            args.optBoolean("direct") -> listOf("direct")
+            args.getString("op")=="adopt" -> listOf("merge")
+            args.getString("op") in listOf("tags","summary") -> listOf(args.getString("op"))
+            else -> listOf("search","analysis")
+        }
+        return JSONObject().apply {
+            for (name in names+"common") prefs(ctx).getString(name,null)?.let { put(name,it) }
+        }
+    }
+    fun show(ctx:Activity) {
+        val defaults = JSONObject(ctx.assets.open("defaults.json").bufferedReader().use { it.readText() })
+        val prefs = prefs(ctx)
+        val items = labels.map { (name,title) -> title + if (prefs.contains(name)) " · 自定义" else "" }
+        AlertDialog.Builder(ctx).setTitle("提示词").setItems(items.toTypedArray()) { _,index ->
+            val key = labels.keys.elementAt(index)
+            val base = defaults.getString(key)
+            val editor = EditText(ctx).apply {
+                minLines=5
+                maxLines=12
+                setText(prefs.getString(key,base))
+                setPadding(42,24,42,24)
+                gravity=android.view.Gravity.TOP
+            }
+            AlertDialog.Builder(ctx).setTitle(labels.getValue(key)).setView(editor)
+                .setNegativeButton("取消",null)
+                .setNeutralButton("恢复默认") { _,_ -> prefs.edit().remove(key).apply() }
+                .setPositiveButton("保存") { _,_ ->
+                    val text=editor.text.toString().trim()
+                    if (text.isBlank() || text==base) prefs.edit().remove(key).apply()
+                    else prefs.edit().putString(key,text).apply()
+                }.show()
+        }.setNegativeButton("关闭",null).show()
+    }
+}

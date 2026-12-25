@@ -74,7 +74,7 @@ enum class Service(val slot: String, val title: String) {
 }
 enum class Role(val service: Service, val title: String) {
     SEARCH(Service.SEARCH,"主动搜索"), RESEARCH(Service.SEARCH,"选区与全文深搜"),
-    ANALYZE(Service.ANALYSIS,"研究分析"), SUMMARY(Service.ANALYSIS,"文章摘要"),
+    DIRECT(Service.ANALYSIS,"直接解答"), ANALYZE(Service.ANALYSIS,"研究分析"), SUMMARY(Service.ANALYSIS,"文章摘要"),
     TAGS(Service.ANALYSIS,"自动标签"), MERGE(Service.ANALYSIS,"采纳融合")
 }
 
@@ -174,7 +174,7 @@ class ModelTransport(private val keys: ApiKeys) {
 }
 
 enum class Phase(val label: String) {
-    SEARCH("正在联网检索来源…"), ANALYZE("正在核对来源并撰写研究页…"),
+    DIRECT("正在直接解答…"), SEARCH("正在联网检索来源…"), ANALYZE("正在核对来源并撰写研究页…"),
     MERGE("正在融合已采纳的内容…"), COMMIT("保存书页…")
 }
 
@@ -190,6 +190,14 @@ class ResearchClient(
             val result = JSONObject(dispatch(path,args.toString()))
             if (result.has("error")) throw ReaderError(result.getString("error"))
             return result
+        }
+        if (args.optBoolean("direct")) {
+            args.put("plan",true)
+            checkpoint(Phase.DIRECT)
+            args.put("analysis",post(Role.DIRECT,callCore(),session))
+            checkpoint(Phase.COMMIT)
+            args.remove("plan")
+            return callCore()
         }
         if (args.getString("op")=="tags") {
             args.put("plan",true)

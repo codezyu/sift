@@ -8,6 +8,27 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class ReadingNotes(val body:String, children:List<Pair<Int,JSONObject>>, density:Float, fusion:JSONObject? = null) {
+    companion object {
+        fun visibleBranches(pages:JSONArray,parent:Int,merged:Int):List<Pair<Int,JSONObject>> {
+            val article=pages.getJSONObject(parent)
+            val hidden=article.optLong("hideNotesThrough",-1L)
+            val children = (0 until pages.length()).filter {
+                pages.getJSONObject(it).optInt("parent",-1)==parent && !pages.getJSONObject(it).optBoolean("summary")
+            }
+            val adopted=mutableSetOf<Int>()
+            val versions=article.getJSONArray("versions")
+            var v=article.getInt("head")
+            while (v>=0) {
+                val revision=versions.getJSONObject(v)
+                revision.optJSONObject("source")?.let { adopted.add(it.getInt("page")) }
+                v=revision.optInt("previous",-1)
+            }
+            val latest=children.maxWithOrNull(compareBy<Int> { pages.getJSONObject(it).optLong("askedAt",0L) }.thenBy { it })
+            return children.filter { index ->
+                index==merged || (index==latest && index !in adopted && pages.getJSONObject(index).optLong("askedAt",0L)>hidden)
+            }.map { it to pages.getJSONObject(it) }
+        }
+    }
     private data class Insert(val index:Int,val anchor:Int,val begin:Int,val end:Int)
     private val inserts = mutableListOf<Insert>()
     val display: SpannableString
@@ -43,7 +64,7 @@ class ReadingNotes(val body:String, children:List<Pair<Int,JSONObject>>, density
             val question = child.optString("question").ifBlank { "深入理解「$focus」" }
             val answer = child.getJSONArray("versions").getJSONObject(child.getInt("head"))
                 .getString("text").replace('\n',' ')
-            out.append("\n\n").append("问  ").append(question.take(90))
+            out.append("\n\n").append("暂存 · 问  ").append(question.take(90))
                 .append("\n").append("答  ").append(answer.take(140))
                 .append(if (answer.length>140) "…   查看 ›" else "   查看 ›")
             inserts.add(Insert(index,anchor,begin,out.length))
