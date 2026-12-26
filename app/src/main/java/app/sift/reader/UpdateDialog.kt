@@ -8,10 +8,13 @@ import android.provider.Settings
 import android.widget.Toast
 import kotlinx.coroutines.*
 
-internal class UpdateDialog(private val host:Activity,private val scope:CoroutineScope) {
+internal class UpdateDialog(
+    private val host:Activity,
+    private val scope:CoroutineScope,
+    private val downloads:UpdateTransfer=UpdateDownloads(host.applicationContext)
+) {
     companion object { const val INSTALL_PERMISSION=64 }
 
-    private val downloads=UpdateDownloads(host.applicationContext)
     private val installed=host.packageManager.getPackageInfo(host.packageName,0).versionName.orEmpty()
     internal var lookup:()->SiftRelease=::latestSiftRelease
     internal var dialog:AlertDialog?=null
@@ -19,23 +22,23 @@ internal class UpdateDialog(private val host:Activity,private val scope:Coroutin
 
     fun open(authorized:Boolean=false) {
         if (dialog?.isShowing==true) return
+        val pending=downloads.pending()
+        if (pending!=null && SiftRelease(pending.version,"",pending.digest).newerThan(installed)) {
+            transfer(pending.version,authorized) { pending }
+        } else check(pending)
+    }
+
+    private fun check(discard:PendingApk?=null) {
         val progress=AlertDialog.Builder(host).setTitle("检查更新")
             .setMessage("正在检查最新版本…").setNegativeButton("关闭",null).show()
         dialog=progress
         val job=scope.launch {
-            var pending=downloads.pending()
             try {
-                if (pending!=null && !SiftRelease(pending.version,"",pending.digest).newerThan(installed)) {
-                    val old=pending
-                    withContext(Dispatchers.IO) { downloads.clear(old) }
-                    pending=null
+                val latest=withContext(Dispatchers.IO) {
+                    if (discard!=null) downloads.clear(discard)
+                    lookup()
                 }
-                if (pending!=null) {
-                    monitor(progress,pending,authorized)
-                } else {
-                    val latest=withContext(Dispatchers.IO) { lookup() }
-                    details(latest)
-                }
+                details(latest)
             } catch (e:CancellationException) { throw e }
             catch (e:Exception) { errorDialog(e) }
         }
@@ -76,13 +79,25 @@ internal class UpdateDialog(private val host:Activity,private val scope:Coroutin
     }
 
     private fun download(release:SiftRelease,fast:Boolean) {
-        val progress=AlertDialog.Builder(host).setTitle("下载深搜 v"+release.version)
-            .setMessage("正在开始下载…").setNegativeButton("后台下载",null).show()
+        transfer(release.version,false) { downloads.start(release,fast) }
+    }
+
+    private fun transfer(version:String,authorized:Boolean,obtain:()->PendingApk) {
+        val progress=AlertDialog.Builder(host).setTitle("下载深搜 v$version")
+            .setMessage("正在读取下载进度…").setNegativeButton("后台下载",null)
+            .setNeutralButton("取消下载",null).show()
         dialog=progress
+        val cancel=progress.getButton(AlertDialog.BUTTON_NEUTRAL)
+        cancel.isEnabled=false
         val job=scope.launch {
             try {
-                val apk=withContext(Dispatchers.IO) { downloads.start(release,fast) }
-                monitor(progress,apk,false)
+                val apk=withContext(Dispatchers.IO) { obtain() }
+                cancel.isEnabled=true
+                cancel.setOnClickListener {
+                    progress.dismiss()
+                    scope.launch(Dispatchers.IO) { downloads.clear(apk) }
+                }
+                monitor(progress,apk,authorized)
             } catch (e:CancellationException) { throw e }
             catch (e:Exception) { errorDialog(e) }
         }
@@ -90,13 +105,12 @@ internal class UpdateDialog(private val host:Activity,private val scope:Coroutin
     }
 
     private suspend fun monitor(progress:AlertDialog,apk:PendingApk,authorized:Boolean) {
-        progress.setTitle("下载深搜 v"+apk.version)
-        progress.getButton(AlertDialog.BUTTON_NEGATIVE).text="后台下载"
         while (true) {
             val state=withContext(Dispatchers.IO) {
                 try { downloads.status(apk) }
                 catch (e:Exception) { downloads.clear(apk); throw e }
             }
+            if (!progress.isShowing) return
             when (state) {
                 is UpdateState.Downloading -> {
                     val amount=state.percent?.let { " $it%" }.orEmpty()
@@ -110,6 +124,7 @@ internal class UpdateDialog(private val host:Activity,private val scope:Coroutin
                     } else {
                         show(AlertDialog.Builder(host).setTitle("深搜 v"+apk.version+" 已下载")
                             .setMessage("安装包校验通过，安装时需要系统确认。")
+                            .setNeutralButton("重新检查") { _,_ -> check(apk) }
                             .setNegativeButton("稍后",null)
                             .setPositiveButton("立即安装") { _,_ -> install(state.uri) })
                     }

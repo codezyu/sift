@@ -80,19 +80,26 @@ internal sealed interface UpdateState {
     data class Ready(val uri:Uri):UpdateState
 }
 
+internal interface UpdateTransfer {
+    fun pending():PendingApk?
+    fun start(release:SiftRelease,fast:Boolean):PendingApk
+    fun clear(apk:PendingApk)
+    fun status(apk:PendingApk):UpdateState
+}
+
 // DownloadManager owns the transfer, including across app restarts.
-internal class UpdateDownloads(private val ctx:Context) {
+internal class UpdateDownloads(private val ctx:Context):UpdateTransfer {
     private val manager=ctx.getSystemService(DownloadManager::class.java)
     private val prefs=ctx.getSharedPreferences("sift-update",Context.MODE_PRIVATE)
 
-    fun pending():PendingApk? {
+    override fun pending():PendingApk? {
         val id=prefs.getLong("id",-1)
         if (id<0) return null
         return PendingApk(id,prefs.getString("version",null)!!,prefs.getString("digest",null)!!,
             prefs.getString("file",null)!!)
     }
 
-    fun start(release:SiftRelease,fast:Boolean):PendingApk {
+    override fun start(release:SiftRelease,fast:Boolean):PendingApk {
         val digest=requireNotNull(release.digest)
         val file="Sift-"+release.version+"-"+System.currentTimeMillis()+".apk"
         val request=DownloadManager.Request(Uri.parse(release.url(fast)))
@@ -104,12 +111,12 @@ internal class UpdateDownloads(private val ctx:Context) {
         return PendingApk(id,release.version,digest,file)
     }
 
-    fun clear(apk:PendingApk) {
+    override fun clear(apk:PendingApk) {
         if (prefs.getLong("id",-1)==apk.id) prefs.edit().clear().apply()
         runCatching { manager.remove(apk.id) }
     }
 
-    fun status(apk:PendingApk):UpdateState {
+    override fun status(apk:PendingApk):UpdateState {
         manager.query(DownloadManager.Query().setFilterById(apk.id))?.use { cursor ->
             if (cursor.moveToFirst()) {
                 fun value(column:String)=cursor.getLong(cursor.getColumnIndexOrThrow(column))

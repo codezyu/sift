@@ -1,6 +1,11 @@
 package app.sift.reader
 
+import android.app.AlertDialog
 import android.content.Intent
+import android.os.SystemClock
+import androidx.test.core.app.ActivityScenario
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
 import android.net.Uri
 import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONArray
@@ -45,5 +50,69 @@ class AppUpdateTest {
         val ctx=InstrumentationRegistry.getInstrumentation().targetContext
         val info=ctx.packageManager.getPackageInfo(ctx.packageName,android.content.pm.PackageManager.GET_PERMISSIONS)
         check("android.permission.REQUEST_INSTALL_PACKAGES" in info.requestedPermissions.orEmpty())
+    }
+
+    @Test fun resumeDownloadAndRecoverAfterCancellationOrFailure() {
+        val scope=MainScope()
+        val saved=PendingApk(52,"99.0.1",sha,"test.apk")
+        val transfer=object:UpdateTransfer {
+            @Volatile var active:PendingApk?=saved
+            @Volatile var failed=false
+            @Volatile var ready=false
+            override fun pending()=active
+            override fun start(release:SiftRelease,fast:Boolean):PendingApk {
+                check(!fast)
+                active=saved
+                return saved
+            }
+            override fun clear(apk:PendingApk) { active=null }
+            override fun status(apk:PendingApk):UpdateState {
+                check(apk==saved)
+                if (failed) throw ReaderError("模拟下载失败")
+                if (ready) return UpdateState.Ready(Uri.parse("content://downloads/all_downloads/52"))
+                return UpdateState.Downloading(35)
+            }
+        }
+        try {
+            ActivityScenario.launch(ReaderActivity::class.java).use { screen ->
+                lateinit var ui:UpdateDialog
+                screen.onActivity {
+                    ui=UpdateDialog(it,scope,transfer)
+                    ui.lookup={ SiftRelease("99.0.1","新版",sha) }
+                    ui.open()
+                }
+                fun awaitButton(id:Int,label:String,click:Boolean=true) {
+                    val end=SystemClock.elapsedRealtime()+5000
+                    do {
+                        var found=false
+                        screen.onActivity {
+                            val dialog=ui.dialog ?: return@onActivity
+                            val button=dialog.getButton(id) ?: return@onActivity
+                            if (dialog.isShowing && button.text.toString()==label && button.isEnabled) {
+                                found=true
+                                if (click) button.performClick()
+                            }
+                        }
+                        if (found) return
+                        Thread.sleep(50)
+                    } while (SystemClock.elapsedRealtime()<end)
+                    error("Missing button $label")
+                }
+                awaitButton(AlertDialog.BUTTON_NEUTRAL,"取消下载")
+                val end=SystemClock.elapsedRealtime()+5000
+                while (transfer.active!=null && SystemClock.elapsedRealtime()<end) Thread.sleep(50)
+                check(transfer.active==null)
+                transfer.failed=true
+                screen.onActivity { ui.open() }
+                awaitButton(AlertDialog.BUTTON_NEUTRAL,"直连下载")
+                awaitButton(AlertDialog.BUTTON_POSITIVE,"重试")
+                check(transfer.active==null)
+                transfer.failed=false
+                transfer.ready=true
+                awaitButton(AlertDialog.BUTTON_NEUTRAL,"直连下载")
+                awaitButton(AlertDialog.BUTTON_POSITIVE,"立即安装",false)
+                screen.onActivity { ui.dialog?.dismiss() }
+            }
+        } finally { scope.cancel() }
     }
 }

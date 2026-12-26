@@ -62,7 +62,8 @@ class ReaderActivity : Activity() {
     private var questionDraft=""
     private var questionDialog:AlertDialog?=null
     private val keys by lazy { ApiKeys.shared(this) }
-    internal val updates by lazy { UpdateDialog(this,scope) }
+    private val updateDialog=lazy { UpdateDialog(this,scope) }
+    internal val updates by updateDialog
 
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
     private fun stack(horizontal: Boolean = false) = LinearLayout(this).apply {
@@ -153,7 +154,12 @@ class ReaderActivity : Activity() {
         super.onSaveInstanceState(outState)
     }
     override fun onPause() { dictation.cancel(); savePosition(); super.onPause() }
-    override fun onDestroy() { dictation.cancel(); scope.cancel(); super.onDestroy() }
+    override fun onDestroy() {
+        if (updateDialog.isInitialized()) updates.dialog?.dismiss()
+        dictation.cancel()
+        scope.cancel()
+        super.onDestroy()
+    }
 
     private val manager by lazy { WorkManager.getInstance(this) }
     private val jobs by lazy { manager.getWorkInfosByTagLiveData(ResearchWorker.TAG) }
