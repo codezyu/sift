@@ -94,6 +94,7 @@ object ZhihuFeed {
         if (detail.isNull("content") || html.isBlank() || restricted(detail))
             throw ReaderError("未获取到完整正文，请确认阅读权限。")
         val body = Jsoup.parseBodyFragment(html).body()
+        ArticleSource.equations(body)
         body.select("script,style,iframe").remove()
         for (fallback in body.select("noscript")) {
             val other = fallback.nextElementSibling()?.takeIf { it.tagName()=="img" }
@@ -122,7 +123,8 @@ object ZhihuFeed {
                 img.replaceWith(TextNode("\n\n〔图 "+images.length()+"〕\n\n"))
             } else img.remove()
         }
-        body.select("p,h1,h2,h3,h4,pre,li,blockquote,figure").forEach { it.after(TextNode("\n\n")) }
+        ArticleSource.format(body)
+        body.select("p,h1,h2,h3,h4,h5,h6,pre,li,blockquote,figure").forEach { it.after(TextNode("\n\n")) }
         body.select("br").forEach { it.replaceWith(TextNode("\n")) }
         val text = body.wholeText().replace(Regex("\n{3,}"),"\n\n").trim()
         if (text.isBlank()) throw ReaderError("正文为空，未存入书库")

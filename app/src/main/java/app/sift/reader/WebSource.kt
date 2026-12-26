@@ -116,6 +116,7 @@ object WebSource {
     }
 
     private fun article(doc:Document,link:String,title:String,host:String):JSONObject {
+        ArticleSource.equations(doc)
         doc.select("script,style,header,nav,footer,aside,form,noscript,iframe,template,[hidden],[aria-hidden=true],"+
             "[role=navigation],.m-zbTool,.u-moreText,.comments,#comments,.related,.recommend,.share,.advertisement").remove()
         doc.select("[style]").filter {

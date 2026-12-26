@@ -14,7 +14,7 @@ internal fun commentRows(payload:JSONObject):List<JSONObject> {
     return (0 until rows.length()).mapNotNull { index ->
         val raw=rows.optJSONObject(index) ?: return@mapNotNull null
         if (raw.isNull("content") || raw.optBoolean("is_deleted")) return@mapNotNull null
-        val text=Jsoup.parseBodyFragment(raw.optString("content")).text()
+        val text=Jsoup.parseBodyFragment(raw.optString("content")).apply { ArticleSource.equations(this) }.text()
         if (text.isBlank()) return@mapNotNull null
         JSONObject().put("id",raw.optString("id")).put("text",text)
             .put("author",raw.optJSONObject("author")?.optString("name").orEmpty())
@@ -120,6 +120,7 @@ class CommentDesk(private val host: Activity, private val scope:CoroutineScope, 
         val form=LinearLayout(host).apply { orientation=LinearLayout.VERTICAL; setPadding(44,20,44,20) }
         fun text(value:String) = ReadingText(host).apply {
             text=value; textSize=16f; setTextColor(Color.rgb(55,46,38)); setPadding(0,14,0,14)
+            renderReadingMarkdown(scope)
             form.addView(this)
         }
         fun entry(index:Int,title:String,body:String) {

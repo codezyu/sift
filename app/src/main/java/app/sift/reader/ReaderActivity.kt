@@ -737,6 +737,7 @@ class ReaderActivity : Activity() {
             box.addView(header)
             fun paragraph(text:String) {
                 box.addView(label(text,17).apply {
+                    renderReadingMarkdown(scope)
                     setLineSpacing(0f,1.35f)
                     setBackgroundColor(Color.rgb(245,236,220))
                     setPadding(dp(14),dp(12),dp(14),dp(12))
@@ -938,6 +939,7 @@ class ReaderActivity : Activity() {
         run {
             var tapped: Int? = null
             var picture: ImageSpan? = null
+            var link:ReadingLink?=null
             var marked=false
             article.setOnTouchListener { _,event ->
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -947,12 +949,16 @@ class ReaderActivity : Activity() {
                     marked=spans?.getSpans(offset,offset,BackgroundColorSpan::class.java)
                         ?.any { it.backgroundColor==ReadingNotes.changeColor }==true
                     picture = article.pictureAt(event.x,event.y)
+                    link=spans?.getSpans(offset,offset,ReadingLink::class.java)?.firstOrNull()
                 }
                 false
             }
             article.setOnClickListener {
                 val image = picture
                 if (image != null) showPicture(this,image)
+                else if (link!=null) link?.let {
+                    readSource(JSONObject().put("url",it.url).put("title",it.label))
+                }
                 else if (tapped!=null) tapped?.let { index ->
                     when {
                         index>=0 -> open(index)
@@ -1078,8 +1084,8 @@ class ReaderActivity : Activity() {
         layer.addView(foot,FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM))
         controls(toolsVisible)
         setContentView(root)
-        imageData?.let { sourceInfo ->
-            article.post { if (activeText===article) renderImages(article,sourceInfo,retry,notes) }
+        article.renderReadingMarkdown(scope,reader) {
+            if (activeText===article && imageData!=null) renderImages(article,imageData,retry,notes)
         }
         val jump=jumpQuote
         jumpQuote=null

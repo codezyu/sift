@@ -71,7 +71,10 @@ if (adopt!=null) "采纳选中" else null,"复制","全选")
         val value=text.toString()
         word.setText(value)
         character.setText(value)
-        val bounds=wordRange?.invoke(offset)
+        val rich=text as? Spanned
+        val formula=rich?.getSpans(offset,offset+1,FormulaSpan::class.java)?.firstOrNull()
+        val bounds=if (rich!=null && formula!=null) rich.getSpanStart(formula) to rich.getSpanEnd(formula)
+            else wordRange?.invoke(offset)
         val a=bounds?.first ?: word.preceding(offset+1).coerceAtLeast(0)
         val b=bounds?.second ?: word.following(offset).let { if (it<0) value.length else it }
         if (a>=b || value.substring(a,b).isBlank()) return@Runnable
