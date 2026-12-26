@@ -37,7 +37,7 @@ class OrganizerTest {
                 check(doc.marks(true).length()==2)
                 tap("撤回标记")
                 check(doc.parts[1].mark==Mark.NORMAL)
-                check(find(dialog.window!!.decorView,"采纳所选")!=null)
+                check(find(dialog.window!!.decorView,"补入上页")!=null)
                 dialog.dismiss()
             }
         }

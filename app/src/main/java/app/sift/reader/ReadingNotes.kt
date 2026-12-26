@@ -72,9 +72,14 @@ class ReadingNotes(val body:String, children:List<Pair<Int,JSONObject>>, density
             }
             val focus = child.optString("quote").replace('\n',' ').take(48)
             val question = child.optString("question")
-            val answer = child.getJSONArray("versions").getJSONObject(child.getInt("head")).getString("text")
             out.append("\n\n").append(if(question.isBlank()) "关于「$focus」" else "我问　$question")
                 .append("\n")
+            if (index < -1) {
+                out.append(child.getString("status"))
+                inserts.add(Insert(index,anchor,begin,out.length))
+                continue
+            }
+            val answer = child.getJSONArray("versions").getJSONObject(child.getInt("head")).getString("text")
             val shown=Journey.answer(answer)
             answers.add(Triple(index,out.length until out.length+shown.length,answer.indexOf(shown)))
             out.append(shown).append("   查看 ›")

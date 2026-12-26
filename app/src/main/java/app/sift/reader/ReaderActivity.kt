@@ -82,12 +82,14 @@ class ReaderActivity : Activity() {
     }
     private fun rule() = View(this).apply { setBackgroundColor(Color.rgb(225,219,207)) }
     private fun savePosition() {
-        if (preview != null || readingSource || !reading) return
+        if (readingSource || !reading) return
         val reader=scroll ?: return
         val view=activeText ?: return
         val layout=view.layout ?: return
         val notes=currentNotes ?: return
+        val extent=(reader.getChildAt(0).height-reader.height).coerceAtLeast(1)
         val edit=positions.edit().putInt(positionKey,reader.scrollY)
+            .putInt("$positionKey.percent",(100f*reader.scrollY/extent).toInt().coerceIn(0,100))
         if (reader.scrollY>view.top) {
             val line=layout.getLineForVertical((reader.scrollY-view.top-view.totalPaddingTop).coerceAtLeast(0))
             val index=notes.sourceOffset(layout.getLineStart(line))
@@ -100,6 +102,7 @@ class ReaderActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        expandedSummary=savedInstanceState?.getString("summary")
         original = savedInstanceState?.getBoolean("original") ?: false
         tab = Tab.entries.getOrNull(savedInstanceState?.getInt("tab") ?: 0) ?: Tab.HOME
         searchFrom = Tab.entries.getOrNull(savedInstanceState?.getInt("searchFrom") ?: 0) ?: Tab.HOME
@@ -117,6 +120,7 @@ class ReaderActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putStringArrayList("route",ArrayList(route))
         outState.putBoolean("fromHistory",fromHistory)
+        outState.putString("summary",expandedSummary)
         outState.putBoolean("original",original)
         outState.putInt("tab",tab.ordinal)
         outState.putInt("searchFrom",searchFrom.ordinal)
@@ -141,6 +145,35 @@ class ReaderActivity : Activity() {
     private var jumpQuote:JSONObject?=null
     private var readingSource=false
     private var toolsVisible=false
+    private var displayedBook:String?=null
+    private var expandedSummary:String?=null
+    private var homeRefresh:androidx.swiperefreshlayout.widget.SwipeRefreshLayout?=null
+    private fun articleKey()=page.optJSONObject("origin")?.optString("key") ?: bookKey(page,id)
+
+    private fun pageWork():List<WorkInfo> {
+        val origin=ResearchWorker.owner(articleKey())
+        val saved=if (preview==null) ResearchWorker.owner(bookKey(page,id)) else origin
+        return visibleTasks.filter { task ->
+            task.state!=WorkInfo.State.SUCCEEDED && (origin in task.tags || saved in task.tags) &&
+                task.tags.any { it=="op:summary" || it=="op:research" || it=="op:adopt" } &&
+                task.tags.firstOrNull { it.startsWith("range:") }?.substringAfterLast(':')?.toIntOrNull()
+                    .let { it==null || it==page.optInt("head",0) }
+        }
+    }
+    private fun pendingNotes(work:List<WorkInfo>,body:String):List<Pair<Int,JSONObject>> =
+        work.mapIndexedNotNull { n,task ->
+            if ("op:research" !in task.tags) return@mapIndexedNotNull null
+            val range=task.tags.firstOrNull { it.startsWith("range:") }?.split(':') ?: return@mapIndexedNotNull null
+            val start=range[1].toInt()
+            val end=range[2].toInt().let { if (it<0) body.length else it }
+            if (start !in 0 until end || end>body.length) return@mapIndexedNotNull null
+            val quote=body.substring(start,end)
+            val title=task.tags.firstOrNull { it.startsWith("label:") }?.removePrefix("label:").orEmpty()
+            (-2-n) to JSONObject().put("focusStart",start).put("quote",quote)
+                .put("question",if (title==quote.take(30)) "" else title)
+                .put("status",if (task.state==WorkInfo.State.FAILED) "未能完成 · 点此重试" else "正在思考…")
+        }
+
     private var currentNotes:ReadingNotes?=null
     private var refreshJob:Job?=null
     private var lastCompleted=setOf<java.util.UUID>()
@@ -196,6 +229,9 @@ class ReaderActivity : Activity() {
             feed.loading=feeds.any { !it.state.isFinished }
             if (feed.container!=null) displayRecommendations()
         }
+        fun readerJobs()=if (reading && state.length()>0 && (preview!=null || pages.length()>0))
+            pageWork().associate { it.id to (it.state==WorkInfo.State.FAILED) } else emptyMap()
+        val before=readerJobs()
         visibleTasks = all.filter { it.state != WorkInfo.State.CANCELLED && !dismissed.contains(it.id.toString()) &&
             !(it.state==WorkInfo.State.SUCCEEDED && ("op:tags" in it.tags || it.feedSource()!=null)) }
         if (!busy && !reading && tab==Tab.LIBRARY && all.any { "op:tags" in it.tags && it.state==WorkInfo.State.SUCCEEDED &&
@@ -209,10 +245,11 @@ class ReaderActivity : Activity() {
         updateQueueRows()
         updateNotice()
         val finished=all.filter { it.state==WorkInfo.State.SUCCEEDED && it.feedSource()==null }.map { it.id }.toSet()
-        if ((finished-lastCompleted).isNotEmpty()) {
+        val changed=before!=readerJobs()
+        if ((finished-lastCompleted).isNotEmpty() || changed) {
             refreshJob?.cancel()
             refreshJob=scope.launch {
-                do { delay(350) } while (busy || !hasWindowFocus() || (tab==Tab.LIBRARY && currentFocus is EditText) || activeText?.selectedRange!=null ||
+                do { delay(if (changed) 90 else 350) } while (busy || !hasWindowFocus() || (tab==Tab.LIBRARY && currentFocus is EditText) || activeText?.selectedRange!=null ||
                     android.os.SystemClock.uptimeMillis()-lastMovement<700 || state.length()==0)
                 if (reading || tab==Tab.LIBRARY || tab==Tab.SEARCH) request("read")
             }
@@ -383,6 +420,7 @@ class ReaderActivity : Activity() {
             }
             try {
                 ResearchWorker.queue(this,args)
+                if (op=="summary") expandedSummary=articleKey()
                 if (op=="combine") { filterTag=null; localQuery=""; searchBooks=false; finishSelection() }
                 if (!reading) message("已加入任务队列")
             } catch (_:Exception) { message("无法创建后台任务") }
@@ -425,7 +463,7 @@ class ReaderActivity : Activity() {
                         original = false
                         reading = true
                     }
-                    if (op == "delete" || op=="labelBooks") {
+                    if (op in listOf("delete","labelBooks","rename")) {
                         selecting=false
                         selectedBooks.clear()
                         route.clear()
@@ -437,7 +475,7 @@ class ReaderActivity : Activity() {
                             reviewJob?.cancel()
                             getSharedPreferences("review",MODE_PRIVATE).edit().clear().apply()
                         }
-                        message(if (op=="delete") "已删除" else "标签已更新")
+                        message(when(op) { "delete" -> "已删除"; "rename" -> "标题已更新"; else -> "标签已更新" })
                     }
                     if (pages.length() == 0 && preview==null) reading = false
                     val mergeComments = op=="import" && args.optJSONArray("approved")?.length()?.let { it>0 } == true
@@ -451,6 +489,7 @@ class ReaderActivity : Activity() {
                         positions.edit().putInt(scrollKey(false),savedY).apply()
                         message("已加入书库")
                     }
+                    if (op=="setSummary" || op=="undoSummary") expandedSummary=null
                     if (op=="setSummary" || (op=="curate" && args.optBoolean("only"))) {
                         positions.edit().putInt(scrollKey(false),0).remove(scrollKey(false)+".sample").apply()
                     }
@@ -605,11 +644,79 @@ class ReaderActivity : Activity() {
             .setNegativeButton("关闭",null).show()
     }
 
+    private fun summaryPanel(work:List<WorkInfo>):View {
+        val key=articleKey()
+        val task=work.filter { "op:summary" in it.tags }.minByOrNull { it.state.isFinished }
+        val saved=page.optJSONArray("abstracts")?.let { it.optJSONObject(it.length()-1) }
+        val index=if (preview!=null) null else (pages.length()-1 downTo 0).firstOrNull { n ->
+            val item=pages.getJSONObject(n)
+            item.optBoolean("summary") && item.optInt("parent",-1)==id && item.optInt("base",-1)==page.getInt("head")
+        }
+        val box=stack().apply { setPadding(0,0,0,dp(10)) }
+        fun generate() {
+            request("summary",JSONObject().put("whole",true).put("question","文章摘要"),true)
+        }
+        fun draw() {
+            box.removeAllViews()
+            val expanded=expandedSummary==key
+            val name=when {
+                task?.state==WorkInfo.State.FAILED -> "摘要生成失败 · 点此重试"
+                task!=null -> "正在生成摘要…"
+                expanded -> "收起摘要  ⌃"
+                saved!=null && saved.optInt("base")!=page.optInt("head") -> "摘要 · 正文已更新  ⌄"
+                saved!=null -> "摘要 · 已固定"
+                index!=null -> "查看摘要  ⌄"
+                else -> "生成摘要"
+            }
+            val header=stack(true)
+            header.addView(action(name) {
+                when {
+                    task!=null -> taskDetail(task)
+                    index==null && saved==null -> generate()
+                    else -> { expandedSummary=if (expanded) null else key; draw() }
+                }
+            }.apply {
+                gravity=Gravity.START or Gravity.CENTER_VERTICAL
+                setPadding(0,0,0,0)
+            },LinearLayout.LayoutParams(0,-2,1f))
+            if (saved!=null) header.addView(action("撤销固定") { request("undoSummary") })
+            box.addView(header)
+            fun paragraph(text:String) {
+                box.addView(label(text,17).apply {
+                    setLineSpacing(0f,1.35f)
+                    setBackgroundColor(Color.rgb(245,236,220))
+                    setPadding(dp(14),dp(12),dp(14),dp(12))
+                })
+            }
+            if (saved!=null) paragraph(saved.getString("text"))
+            if (!expanded || task!=null) return
+            val buttons=stack(true)
+            if (index!=null) {
+                val draft=sourceBody(index)
+                if (saved?.optString("text")!=draft) {
+                    if (saved!=null) box.addView(label("新摘要 · 尚未固定",14,clay))
+                    paragraph(draft)
+                    buttons.addView(action("固定到文首") {
+                        val summary=pages.getJSONObject(index)
+                        request("setSummary",JSONObject().put("whole",true)
+                            .put("summaryKey",bookKey(summary,index)).put("summaryVersion",summary.getInt("head")))
+                    })
+                }
+                buttons.addView(action("选择片段") { open(index) })
+            }
+            buttons.addView(action("重新生成") { generate() })
+            box.addView(buttons)
+        }
+        draw()
+        return box
+    }
+
     private fun render(highlight: Boolean = false) {
         activeText?.clearRange()
         activeText=null
         glossary.reset()
         taskNotice=null
+        homeRefresh=null
         val root = stack()
         root.setOnApplyWindowInsetsListener { v, insets ->
             v.setPadding(insets.systemWindowInsetLeft,insets.systemWindowInsetTop,
@@ -620,6 +727,7 @@ class ReaderActivity : Activity() {
             View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
             View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         if (!reading) {
+            displayedBook=null
             renderTabs(root)
             return
         }
@@ -628,6 +736,9 @@ class ReaderActivity : Activity() {
         feed.container = null; results.container = null
         history.record(page,if (preview==null) id else -1)
         val child = page.has("parent")
+        val work=pageWork()
+        if (displayedBook!=articleKey()) toolsVisible=true
+        displayedBook=articleKey()
         val layer=FrameLayout(this)
         root.addView(layer,LinearLayout.LayoutParams(-1,0,1f))
         val bar = stack(true)
@@ -636,28 +747,25 @@ class ReaderActivity : Activity() {
             val rootKey=bookKey(pages.getJSONObject(first),first)
             positions.edit().putString("branch:$rootKey",bookKey(page,id)).apply()
         }
-        if (options.automatic && !child && !original) bar.addView(action("仅本次手动") { options.once=true; message("下一次选词会先显示面板") })
-        bar.setPadding(dp(10),dp(4),dp(10),dp(4))
-        bar.addView(action("‹ 返回") { onBackPressed() }.apply {
-            if (preview==null) setOnLongClickListener { pathDialog(this@ReaderActivity.id); true }
+        bar.setPadding(dp(8),dp(2),dp(8),dp(2))
+        bar.addView(action("‹ 返回") { onBackPressed() })
+        if (child) {
+            bar.addView(action("探索路径 · "+Journey.path(pages,id).size+" 层") { pathDialog(id) },
+                LinearLayout.LayoutParams(0,-2,1f))
+        } else bar.addView(View(this),LinearLayout.LayoutParams(0,1,1f))
+        val adding=preview!=null || child
+        bar.addView(action(if (adding) "☆" else "★") { tagDialog(adding) }.apply {
+            textSize=25f
+            contentDescription=when { child -> "另存为文章"; adding -> "加入书库"; else -> "已入库，编辑标签" }
         })
-        bar.addView(label(if (child) "探索路径 · "+Journey.path(pages,id).size+" 层" else "Sift",if (child) 15 else 22).apply {
-            if (preview==null) setOnClickListener { pathDialog(this@ReaderActivity.id) }
-            gravity = Gravity.CENTER
-            typeface = Typeface.create("serif",Typeface.ITALIC)
-        }, LinearLayout.LayoutParams(0,-2,1f))
-        if (preview != null) {
-            bar.addView(action("加入书库") { tagDialog(true) })
-        } else {
-            bar.addView(action("更多") { menu() })
-        }
+        bar.addView(action("⋯") { menu() }.apply { textSize=24f; contentDescription="更多操作" })
         val content = stack()
         content.setPadding(dp(25),dp(58),dp(25),dp(72))
         val foot = stack(true).apply { gravity = Gravity.CENTER }
         fun controls(show:Boolean) {
             toolsVisible=show
             bar.visibility=if (show) View.VISIBLE else View.GONE
-            foot.visibility=bar.visibility
+            foot.visibility=if (original && show) View.VISIBLE else View.GONE
         }
         content.setOnClickListener { if (activeText?.clearRange()!=true) controls(!toolsVisible) }
         var depth = 0
@@ -679,15 +787,7 @@ class ReaderActivity : Activity() {
             typeface = Typeface.create("serif",Typeface.BOLD)
             setPadding(0,dp(12),0,dp(18))
         })
-        val libraryButton = when {
-            preview!=null -> "＋ 加入书库"
-            child -> "独立加入书库"
-            else -> "已入库 · 编辑标签"
-        }
-        content.addView(action(libraryButton) { tagDialog(preview!=null || child) }.apply {
-            gravity=Gravity.START or Gravity.CENTER_VERTICAL
-            setPadding(0,0,0,0)
-        })
+        if (!original && !page.optBoolean("summary")) content.addView(summaryPanel(work))
         page.optJSONObject("origin")?.let { origin ->
             content.addView(label(origin.getString("author")+"  ·  查看原文 ↗",14,clay).apply {
                 setPadding(0,0,0,dp(20))
@@ -698,7 +798,7 @@ class ReaderActivity : Activity() {
             })
         }
         if (child) {
-            content.addView(label("摘自上页   ·   "+page.getString("quote"),14,muted).apply {
+            content.addView(label("来自《"+pages.getJSONObject(page.getInt("parent")).getString("title")+"》 ›\n"+page.getString("quote"),14,muted).apply {
                 setOnClickListener {
                     jumpQuote=page
                     open(page.getInt("parent"))
@@ -714,39 +814,21 @@ class ReaderActivity : Activity() {
             comments.bind(button,page.optJSONArray("comments"))
             content.addView(button)
         }
-        val abstracts = page.optJSONArray("abstracts")
-        if (!original && abstracts!=null && abstracts.length()>0) {
-            val top = abstracts.getJSONObject(abstracts.length()-1)
-            val box = stack().apply {
-                setPadding(dp(16),dp(12),dp(16),dp(16))
-                background = android.graphics.drawable.GradientDrawable().apply {
-                    cornerRadius = dp(10).toFloat()
-                    setColor(Color.rgb(245,236,220))
-                }
-            }
-            val header = stack(true)
-            val title = if (top.optInt("base")==page.optInt("head")) "TL;DR" else "TL;DR · 原文已更新"
-            header.addView(label(title,15,clay).apply { typeface=Typeface.DEFAULT_BOLD },LinearLayout.LayoutParams(0,-2,1f))
-            header.addView(action("撤销摘要") { request("undoSummary") })
-            box.addView(header)
-            box.addView(label(top.getString("text"),17).apply { setLineSpacing(0f,1.35f) })
-            content.addView(box,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(20) })
-        }
         val source = version.optJSONObject("source")
         val children = if (preview!=null || original) emptyList() else
             ReadingNotes.visibleBranches(pages,id,source?.optInt("page",-1) ?: -1)
         val notes = ReadingNotes(if (original) page.getString("original") else version.getString("text"),
-            children,resources.displayMetrics.density,source)
+            if (original) emptyList() else children+pendingNotes(work,version.getString("text")),resources.displayMetrics.density,source)
         currentNotes=notes
         if (!original) notes.markProtected(version.optJSONArray("marks"))
         val text = notes.display
         val article = ReadingText(this).apply {
             setText(text,TextView.BufferType.SPANNABLE)
             setTextColor(ink)
-            textSize=19f
+            textSize=options.fontSize
             includeFontPadding=false
             typeface=Typeface.SERIF
-            setLineSpacing(0f,1.64f)
+            setLineSpacing(0f,options.spacing)
             copyText = { a,b ->
                 val from=notes.sourceOffset(a)
                 val to=notes.sourceOffset(b)
@@ -816,7 +898,13 @@ class ReaderActivity : Activity() {
             article.setOnClickListener {
                 val image = picture
                 if (image != null) showPicture(this,image)
-                else if (tapped!=null) tapped?.let { if (it<0 && source!=null) fusionDetail(source) else open(it) }
+                else if (tapped!=null) tapped?.let { index ->
+                    when {
+                        index>=0 -> open(index)
+                        index == -1 && source!=null -> fusionDetail(source)
+                        index < -1 -> work.getOrNull(-2-index)?.let { taskDetail(it) }
+                    }
+                }
                 else controls(!toolsVisible)
             }
         }
@@ -871,22 +959,33 @@ class ReaderActivity : Activity() {
         if (!original) version.optJSONObject("verification")?.let { info ->
             content.addView(action("查看本次核实来源") { showSources(info) })
         }
-        if (page.has("evidence")) {
-            val notes = page.getJSONObject("evidence")
-            val refs = notes.getJSONArray("sources")
-            content.addView(action("检索资料与来源  ·  ${refs.length()}") { showSources(notes) })
+        if (child && !original) {
+            val parentId=page.getInt("parent")
+            val parent=pages.getJSONObject(parentId)
+            val parentVersion=parent.getJSONArray("versions").getJSONObject(parent.getInt("head"))
+            val adopted=parentVersion.optJSONObject("source")?.optInt("page",-1)==id
+            val merging=work.firstOrNull { "op:adopt" in it.tags }
+            val summary=page.optBoolean("summary")
+            val verb=when {
+                merging?.state==WorkInfo.State.FAILED -> "补入失败 · 点此重试"
+                merging!=null -> "正在补入"
+                adopted -> "已补入 · 查看"
+                summary -> "固定到文首"
+                else -> "补入"
+            }
+            content.addView(action(verb+"《"+parent.getString("title")+"》") {
+                when {
+                    merging!=null -> taskDetail(merging)
+                    adopted -> open(parentId)
+                    else -> request(if (summary) "setSummary" else "adopt",JSONObject().put("whole",true))
+                }
+            })
+        }
+        page.optJSONObject("evidence")?.let { info ->
+            content.addView(action("查看资料 · "+info.getJSONArray("sources").length()) { showSources(info) })
         }
         if (source != null && !original) {
             content.addView(action("查看融合前后与来源") { fusionDetail(source) })
-        }
-        if (child || preview==null) {
-            content.addView(action(if (child) "查看探索路径" else "回顾思路") { pathDialog(id,!child) })
-        }
-        if (child && !original) {
-            val summary=page.optBoolean("summary")
-            content.addView(action(if (summary) "采纳为 TL;DR" else "采纳到上页") {
-                request(if (summary) "setSummary" else "adopt",JSONObject().put("whole",true))
-            })
         }
         val reader = ScrollView(this)
         reader.addView(content)
@@ -909,21 +1008,9 @@ class ReaderActivity : Activity() {
             lastMovement=android.os.SystemClock.uptimeMillis()
             observeArea()
         }
-        positionKey = if (preview != null) "" else scrollKey(original)
+        positionKey = if (preview != null) "preview:"+articleKey() else scrollKey(original)
         val saved = positions.getInt(positionKey,0)
-        if (original) {
-            foot.addView(action("回到当前版本") { savePosition(); original = false; render() })
-        } else {
-            foot.addView(action("全文提问") { ask(JSONObject().put("whole",true)) })
-            if (child && page.optBoolean("summary")) foot.addView(action("采纳为 TL;DR") {
-                request("setSummary",JSONObject().put("whole",true))
-            }) else if (child) foot.addView(action("整篇采纳") { request("adopt",JSONObject().put("whole",true)) })
-            if (!version.isNull("previous")) foot.addView(action("撤销") { request("undo") })
-            if (preview == null) foot.addView(action("整理") { organize() })
-            else foot.addView(action("生成摘要") {
-                request("summary",JSONObject().put("whole",true).put("question","文章摘要"))
-            })
-        }
+        if (original) foot.addView(action("回到当前版本") { savePosition(); original = false; render() })
         bar.setBackgroundColor(Color.rgb(250,248,241))
         foot.setBackgroundColor(Color.rgb(250,248,241))
         layer.addView(bar,FrameLayout.LayoutParams(-1,-2,Gravity.TOP))
@@ -1073,24 +1160,18 @@ class ReaderActivity : Activity() {
         fun option(row:LinearLayout,name:String,click:()->Unit) {
             row.addView(action(name,click).apply { setPadding(0,0,0,0) },LinearLayout.LayoutParams(0,-2,1f))
         }
-        if (!whole) {
-            glossary.lookup(quote.text.toString())?.let { form.addView(label("释义 · "+it,14,muted)) }
-            val choices=stack(true)
-            for (name in listOf("原选区","整句","整段")) option(choices,name) {
-                selected=if (name=="原选区") base else expandRange(text,base,name=="整段")
-                quote.text=text.substring(selected.first,selected.second)
-                (quote.parent as ScrollView).scrollTo(0,0)
-                for (i in 0 until choices.childCount) {
-                    val item=choices.getChildAt(i) as TextView
-                    item.setTextColor(if (name==item.text) clay else muted)
-                    item.setTypeface(null,if(name==item.text) Typeface.BOLD else Typeface.NORMAL)
-                }
-            }
-            choices.getChildAt(0).performClick()
-            form.addView(choices)
+        val gloss=label("",14,muted)
+        fun selectRange(next:Pair<Int,Int>) {
+            selected=next
+            quote.text=text.substring(next.first,next.second)
+            (quote.parent as ScrollView).scrollTo(0,0)
+            val meaning=glossary.lookup(quote.text.toString())
+            gloss.visibility=if (meaning==null) View.GONE else View.VISIBLE
+            gloss.text="释义 · "+meaning.orEmpty()
         }
+        if (!whole) { form.addView(gloss); selectRange(base) }
         val input=EditText(this).apply {
-            hint="补充问题（可选）"
+            hint="进一步了解…（可选）"
             maxLines=4
             textSize=15f
             setText(questionDraft)
@@ -1122,35 +1203,37 @@ class ReaderActivity : Activity() {
         for (direct in listOf(options.direct,!options.direct)) {
             option(submit,if(direct) "直接解答" else "联网深搜") { send(direct) }
         }
-        form.addView(submit)
-        form.addView(rule(),-1,1)
-        val more=stack(true)
         if (!whole && article!=null) {
-            option(more,"复制") {
-                val clip=text.substring(selected.first,selected.second)
-                getSystemService(android.content.ClipboardManager::class.java)
-                    .setPrimaryClip(android.content.ClipData.newPlainText("Sift",clip))
-                close()
-            }
-            if (child) option(more,"采纳选中") {
+            submit.addView(action("⋯") {
+                val items=linkedMapOf<String,()->Unit>()
+                items["原选区"]={ selectRange(base) }
+                items["整句"]={ selectRange(expandRange(text,base,false)) }
+                items["整段"]={ selectRange(expandRange(text,base,true)) }
+                items["复制"]={
+                    val clip=text.substring(selected.first,selected.second)
+                    getSystemService(android.content.ClipboardManager::class.java)
+                        .setPrimaryClip(android.content.ClipData.newPlainText("Sift",clip))
+                    close()
+                }
+                if (answerIndex<0) {
+                    items["全选"]={ article.selectAllText() }
+                    if (preview==null && !original) {
+                        items["修改选中文字"]={ close(); editSelection(selected.first,selected.second) }
+                        items["整理文章"]={ close(); organize(selected.first until selected.second) }
+                    }
+                }
+                showActions(items)
+            }.apply { textSize=22f; contentDescription="选区操作" })
+        } else option(submit,"取消") { close() }
+        form.addView(submit)
+        if (child && !whole && article!=null) {
+            val summary=page.optBoolean("summary")
+            val parent=pages.getJSONObject(page.getInt("parent")).getString("title")
+            form.addView(action(if (summary) "将选段固定到《$parent》文首" else "将选段补入《$parent》") {
                 val (a,b)=selected
                 close()
-                request(if(page.optBoolean("summary")) "setSummary" else "adopt",JSONObject().put("start",a).put("end",b))
-            } else if (answerIndex<0) option(more,"全选") { article.selectAllText() }
-        }
-        option(more,"取消") { close() }
-        form.addView(more)
-        if (article!=null && !whole && answerIndex<0 && preview==null && !original) {
-            val editing=stack(true)
-            option(editing,"标记与整理") {
-                close()
-                organize(selected.first until selected.second)
-            }
-            option(editing,"修改选中") {
-                close()
-                editSelection(selected.first,selected.second)
-            }
-            form.addView(editing)
+                request(if(summary) "setSummary" else "adopt",JSONObject().put("start",a).put("end",b))
+            }.apply { maxLines=2; ellipsize=android.text.TextUtils.TruncateAt.END })
         }
         return ScrollView(this).apply {
             background=android.graphics.drawable.GradientDrawable().apply {
@@ -1213,7 +1296,7 @@ class ReaderActivity : Activity() {
             val notes = enabled.mapNotNull { prefs.getString("note:$it",null) }.filter { it.isNotBlank() }
             feed.note = when {
                 enabled.isEmpty() -> "在设置 → 推荐管理中选择信息源。"
-                feed.loading -> "后台更新中，可继续阅读"
+                feed.loading && feed.items.isEmpty() -> "正在准备推荐…"
                 feed.items.isEmpty() && notes.isNotEmpty() -> notes.joinToString("\n")
                 feed.items.isEmpty() -> "暂无新内容"
                 else -> ""
@@ -1276,7 +1359,7 @@ class ReaderActivity : Activity() {
         val bar = stack(true)
         if (list === feed) bar.addView(label("发现",16,clay),LinearLayout.LayoutParams(0,-2,1f))
         else bar.addView(label("搜索结果 · "+list.term,16,clay),LinearLayout.LayoutParams(0,-2,1f))
-        if (!list.loading) bar.addView(action("刷新") { fetchCards(list,list.term) })
+        if (list!==feed && !list.loading) bar.addView(action("刷新") { fetchCards(list,list.term) })
         panel.addView(bar)
         if (list.note.isNotEmpty()) panel.addView(label(list.note,14,muted).apply { setPadding(0,dp(10),0,dp(12)) })
         for (item in list.items) {
@@ -1324,7 +1407,14 @@ class ReaderActivity : Activity() {
             if (list===feed) unseenViews[card]=feedIdentity(item.key)
         }
         if (list===feed) {
-            if (!list.loading && list.items.isNotEmpty()) panel.addView(action("换一批") { refreshRecommendations(true) })
+            homeRefresh?.isRefreshing=false
+            if (!list.loading && list.items.isNotEmpty()) panel.addView(action("再看一批") { refreshRecommendations(true) })
+            if (!list.loading && list.items.isEmpty()) {
+                panel.addView(action("设置推荐来源与主题") {
+                    RecommendationSettings.show(this,recommendations) { feed.started=false; refreshRecommendations(false) }
+                })
+                panel.addView(action("搜索感兴趣的问题") { switchTab(Tab.SEARCH) })
+            }
             panel.post { markVisibleCards() }
         }
     }
@@ -1587,6 +1677,10 @@ class ReaderActivity : Activity() {
         },32).apply {
             typeface = Typeface.create("serif",if (tab == Tab.HOME) Typeface.ITALIC else Typeface.BOLD)
         },LinearLayout.LayoutParams(0,-2,1f))
+        if (tab==Tab.LIBRARY && !selecting) header.addView(action("＋") { edit(true) }.apply {
+            contentDescription="新建书页"
+            textSize=24f
+        })
         if (tab==Tab.LIBRARY && pages.length()>0) {
             header.addView(action(if (selecting) "取消" else "选择") {
                 if (selecting) finishSelection() else { selecting=true; render() }
@@ -1612,7 +1706,14 @@ class ReaderActivity : Activity() {
         root.addView(header)
         val content = stack().apply { setPadding(dp(24),dp(6),dp(24),dp(26)) }
         val body = ScrollView(this).apply { addView(content) }
-        root.addView(body,LinearLayout.LayoutParams(-1,0,1f))
+        if (tab==Tab.HOME) {
+            val refresh=androidx.swiperefreshlayout.widget.SwipeRefreshLayout(this)
+            refresh.addView(body)
+            refresh.setColorSchemeColors(clay)
+            refresh.setOnRefreshListener { refreshRecommendations(true) }
+            homeRefresh=refresh
+            root.addView(refresh,LinearLayout.LayoutParams(-1,0,1f))
+        } else root.addView(body,LinearLayout.LayoutParams(-1,0,1f))
         fun section(title: String) {
             content.addView(label(title,14,clay).apply { setPadding(0,dp(20),0,dp(12)) })
             content.addView(rule(),-1,1)
@@ -1644,9 +1745,17 @@ class ReaderActivity : Activity() {
             Tab.HOME -> {
                 if (pages.length() > 0) {
                     section("继续阅读")
-                    val excerpt = version.getString("text").take(120).replace("\n"," ")
-                    row(page.getString("title"),excerpt) { open(id) }
-                    content.addView(action("回顾思路") { pathDialog(id,true) })
+                    val progress=positions.getInt(scrollKey(false)+".percent",0)
+                    val count=(0 until pages.length()).count { n ->
+                        val child=pages.getJSONObject(n)
+                        child.optInt("parent",-1)==id && !child.optBoolean("summary")
+                    }
+                    val detail=buildList {
+                        if (progress>0) add("已读 $progress%")
+                        if (count>0) add("$count 个问题")
+                        if (isEmpty()) add(version.getString("text").take(80).replace("\n"," "))
+                    }
+                    row(page.getString("title"),detail.joinToString(" · ")) { open(id) }
                 }
                 val panel = stack()
                 feed.container = panel
@@ -1679,14 +1788,19 @@ class ReaderActivity : Activity() {
                         override fun afterTextChanged(s:android.text.Editable?) { updateBooks?.invoke() }
                     })
                 }
-                if (!selecting) content.addView(primary("新建书页") { edit(true) })
                 notice(content)
                 if (pages.length()==0) {
                     section("书库还是空的")
-                    content.addView(label("阅读时点「加入书库」，或完成第一次探索，文章就会保存在这里。",16,muted))
+                    content.addView(label("点右上角 ＋ 新建书页，或在阅读时点 ☆ 收藏文章。",16,muted))
                 } else {
                     val roots=(pages.length()-1 downTo 0).filter { !pages.getJSONObject(it).has("parent") }
-                    row("探索树","共 ${roots.size} 篇文章 · ${pages.length()-roots.size} 个研究分支") { library() }
+                    val counts=IntArray(pages.length())
+                    for (n in pages.length()-1 downTo 0) {
+                        val item=pages.getJSONObject(n)
+                        val parent=item.optInt("parent",-1)
+                        if (parent>=0) counts[parent]+=counts[n]+(if (item.optBoolean("summary")) 0 else 1)
+                    }
+                    if (selecting && selectedBooks.size==1) content.addView(label("再选一篇即可融合",14,clay))
                     val tags=allTags()
                     if (!filterTag.isNullOrEmpty() && filterTag !in tags) filterTag=null
                     val chips=stack(true)
@@ -1719,7 +1833,9 @@ class ReaderActivity : Activity() {
                             val line=stack(true).apply { setPadding(0,dp(14),0,dp(14)) }
                             val copy=stack()
                             copy.addView(label(title,18))
-                            if (bookTags.isNotEmpty()) copy.addView(label(bookTags.joinToString("  ") { "#$it" },13,clay))
+                            val meta=bookTags.map { "#$it" }.toMutableList()
+                            if (counts[n]>0) meta.add(counts[n].toString()+" 个问题")
+                            if (meta.isNotEmpty()) copy.addView(label(meta.joinToString("  "),13,clay))
                             copy.addView(label(text.take(120).replace('\n',' '),14,muted).apply {
                                 maxLines=2
                                 ellipsize=android.text.TextUtils.TruncateAt.END
@@ -1727,12 +1843,16 @@ class ReaderActivity : Activity() {
                             if (selecting) line.addView(label(if (key in selectedBooks) "✓  " else "○  ",20,clay))
                             line.addView(copy,LinearLayout.LayoutParams(0,-2,1f))
                             if (!selecting) line.addView(action("⋯") {
-                                AlertDialog.Builder(this).setTitle(title).setItems(arrayOf("编辑标签","选择本篇参与融合")) { _,choice ->
-                                    when(choice) {
-                                        0 -> labelBooks(listOf(key),bookTags)
-                                        1 -> chooseBook(key)
-                                    }
-                                }.show()
+                                showActions(linkedMapOf(
+                                    "编辑标签" to { labelBooks(listOf(key),bookTags) },
+                                    "重命名" to {
+                                        input("重命名",title,"保存") { name ->
+                                            request("rename",JSONObject().put("book",key).put("title",name.trim()))
+                                        }
+                                    },
+                                    "融合其他文章" to { chooseBook(key) },
+                                    "删除" to { deletePage(n) }
+                                ))
                             }.apply { contentDescription="管理 "+title })
                             if (!selecting) line.addView(ImageButton(this).apply {
                                 setImageResource(R.drawable.remove_book)
@@ -1791,17 +1911,28 @@ class ReaderActivity : Activity() {
                     val item = pages.getJSONObject(it)
                     (item.has("evidence") || item.optBoolean("direct")) && !item.has("parent")
                 }
-                if (history.isNotEmpty()) section("最近搜索")
-                history.take(12).forEach { index ->
+                val match=history.firstOrNull { query.isNotBlank() && pages.getJSONObject(it).optString("question")==query.trim() }
+                if (match!=null) {
+                    section("问题回答")
+                    row(pages.getJSONObject(match).getString("title"),Journey.answer(sourceBody(match))) { open(match) }
+                }
+                val recent=history.filter { it!=match }
+                if (recent.isNotEmpty()) section("最近搜索")
+                recent.take(12).forEach { index ->
                     row(pages.getJSONObject(index).getString("title"),"") { open(index) }
                 }
             }
             Tab.SETTINGS -> {
-                section("研究与阅读")
-                row("阅读与探索","提问方式、默认研究方式与快速释义") { options.show() }
+                section("阅读与交互")
+                row("阅读与探索","字号、行距、提问方式与快速释义") { options.show() }
+                section("内容与推荐")
                 row("推荐管理","信息源、兴趣主题、自动更新与广告过滤") {
                     RecommendationSettings.show(this,recommendations) { feed.started=false; refreshRecommendations(false) }
                 }
+                row("知乎账号","登录、验证或退出知乎") {
+                    startActivityForResult(Intent(this,ZhihuActivity::class.java),61)
+                }
+                section("AI 服务")
                 for (service in Service.entries) {
                     val info = try {
                         val pool = keys.pool(service)
@@ -1810,12 +1941,9 @@ class ReaderActivity : Activity() {
                     } catch (_:ReaderError) { "密钥读取失败" }
                     row(service.title,info) { KeySettings(this,keys) { render() }.show(service) }
                 }
-                row("知乎账号","登录、验证或退出知乎") {
-                    startActivityForResult(Intent(this,ZhihuActivity::class.java),61)
-                }
                 content.addView(label("知乎热评归纳会合并发送标题和本批评论全文，不发送作者或登录凭据。联网深搜会发送选区和上下文，全文问题和摘要会发送全文。采纳时只发送选中材料及目标段落。密钥保存在本机，按任务指定或跟随渠道默认路由。",13,muted).apply { setPadding(0,dp(14),0,0) })
                 row("提示词","自定义各项任务的模型指令") { PromptSettings.show(this) }
-                section("任务队列")
+                section("数据与任务")
                 row("后台任务","查看进度、重试或取消") { taskMenu() }
                 row("同时执行任务数","最多 "+TaskCapacity.limit(this)+" 项") {
                     val picker = NumberPicker(this).apply {
@@ -1848,9 +1976,9 @@ class ReaderActivity : Activity() {
             fun bulk(name:String,click:()->Unit) {
                 bar.addView(action(name,click).apply { setPadding(0,0,0,0) },LinearLayout.LayoutParams(0,-2,1f))
             }
-            bulk("已选 "+selectedBooks.size) { finishSelection() }
-            bulk("管理标签") { labelBooks(selectedBooks.toList(),emptyList()) }
-            bulk("融合两篇") { combineBooks() }
+            bar.addView(label("已选 "+selectedBooks.size,14,muted).apply { gravity=Gravity.CENTER },LinearLayout.LayoutParams(0,-2,1f))
+            bulk("标签") { labelBooks(selectedBooks.toList(),emptyList()) }
+            bulk("融合") { combineBooks() }
             bulk("删除") {
                 val chosen=(0 until pages.length()).filter { bookKey(pages.getJSONObject(it),it) in selectedBooks }
                 if (chosen.isEmpty() || chosen.size!=selectedBooks.size) message("请重新选择书页")
@@ -2045,7 +2173,7 @@ class ReaderActivity : Activity() {
             })
         }
         form.addView(HorizontalScrollView(this).apply { addView(chips) })
-        val dialog=AlertDialog.Builder(this).setTitle(if (adding) "加入书库" else "编辑标签")
+        val dialog=AlertDialog.Builder(this).setTitle(if (!adding) "编辑标签" else if (preview==null) "另存为文章" else "加入书库")
             .setView(form).setPositiveButton("保存",null).setNegativeButton("取消",null).show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val tags=chosen()
@@ -2059,42 +2187,52 @@ class ReaderActivity : Activity() {
         }
     }
 
-    private fun menu() {
-        val items = mutableListOf("新建书页","查看原始版本","版本历史","探索树","生成文章摘要","删除书页",
-            if (positions.getBoolean("highlight",true)) "隐藏融合标记" else "显示融合标记")
-        if (!original) {
-            items.add("整理文章")
-            items.add("手动编辑正文")
-        }
-        if (!page.has("parent")) items.add("编辑标签")
-        AlertDialog.Builder(this).setItems(items.toTypedArray()) { _,i ->
-            when (i) {
-                0 -> edit(true)
-                1 -> { savePosition(); original = true; render() }
-                2 -> {
-                    val versions = page.getJSONArray("versions")
-                    val items = Array(versions.length()) { "第 ${it+1} 版" }
-                    AlertDialog.Builder(this).setTitle("版本历史").setItems(items) { _,v ->
-                        AlertDialog.Builder(this).setTitle(items[v]).setMessage(versions.getJSONObject(v).getString("text"))
-                            .setPositiveButton("关闭",null).show()
-                    }.show()
-                }
-                4 -> request("summary",JSONObject().put("whole",true).put("question","文章摘要"))
-                7,8,9 -> when(items[i]) {
-                    "整理文章" -> organize()
-                    "手动编辑正文" -> edit(false)
-                    else -> tagDialog(false)
-                }
-                5 -> deletePage()
-                6 -> {
-                    savePosition()
-                    positions.edit().putBoolean("highlight",!positions.getBoolean("highlight",true)).apply()
-                    render()
-                }
-                else -> library(true)
-            }
+    private fun showActions(items:Map<String,()->Unit>) {
+        val entries=items.entries.toList()
+        AlertDialog.Builder(this).setItems(entries.map { it.key }.toTypedArray()) { _,n ->
+            entries[n].value()
         }.show()
     }
+
+    private fun menu() {
+        val items=linkedMapOf<String,()->Unit>()
+        if (!original) {
+            items["全文提问"]={ ask(JSONObject().put("whole",true)) }
+            if (options.automatic && !page.has("parent")) items["下次选词先确认"]={ options.once=true }
+        }
+        if (preview!=null) {
+            items["加入书库"]={ tagDialog(true) }
+        } else {
+            if (!original) {
+                items["整理文章"]={ organize() }
+                items["手动编辑正文"]={ edit(false) }
+                if (!version.isNull("previous")) items["撤销上次修改"]={ request("undo") }
+            }
+            items["探索路径与回顾"]={ pathDialog(id) }
+            items["探索树"]={ library(true) }
+            if (!page.has("parent")) items["编辑标签"]={ tagDialog(false) }
+            if (!original) items["查看原始版本"]={ savePosition(); original=true; render() }
+            items["版本历史"]={
+                val versions=page.getJSONArray("versions")
+                val names=Array(versions.length()) { "第 "+(it+1)+" 版" }
+                AlertDialog.Builder(this).setTitle("版本历史").setItems(names) { _,v ->
+                    AlertDialog.Builder(this).setTitle(names[v]).setMessage(versions.getJSONObject(v).getString("text"))
+                        .setPositiveButton("关闭",null).show()
+                }.show()
+            }
+            if (!original) {
+                val marked=positions.getBoolean("highlight",true)
+                items[if (marked) "隐藏融合标记" else "显示融合标记"]={
+                    savePosition()
+                    positions.edit().putBoolean("highlight",!marked).apply()
+                    render()
+                }
+            }
+            items["删除书页"]={ deletePage() }
+        }
+        showActions(items)
+    }
+
     private fun library(currentOnly:Boolean = false) {
         val children = (0 until pages.length()).groupBy { pages.getJSONObject(it).optInt("parent",-1) }
         val pending = java.util.ArrayDeque<Pair<Int,Int>>()

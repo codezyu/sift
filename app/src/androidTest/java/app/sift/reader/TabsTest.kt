@@ -88,7 +88,7 @@ class TabsTest {
             expect("主页")
             expect("书库",true)
             expect("我的书库")
-            expect("新建书页")
+            expect("＋")
             scenario.onActivity {
                 check(find(it.window.decorView,"搜索")==null)
                 val buttons = arrayListOf<View>()
@@ -122,7 +122,7 @@ class TabsTest {
                 })
             } finally { Intents.release() }
             expect("主页",true)
-            scenario.onActivity { check(find(it.window.decorView,"新建书页")==null) }
+            scenario.onActivity { check(find(it.window.decorView,"＋")==null) }
         }
     }
 }

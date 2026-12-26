@@ -33,6 +33,13 @@ class ResearchWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 }))
                 .addTag("op:"+args.getString("op"))
                 .addTag("label:"+args.optString("taskLabel").ifBlank { args.optString("question") }.take(30))
+                .apply {
+                    if (args.getString("op") in listOf("summary","research")) {
+                        val start=args.optInt("start",0)
+                        val end=args.optInt("end",-1)
+                        addTag("range:$start:$end:"+args.optInt("sourceVersion",0))
+                    }
+                }
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .build()
             args.put("taskId",work.id.toString())

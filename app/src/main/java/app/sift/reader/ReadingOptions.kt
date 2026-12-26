@@ -12,6 +12,10 @@ class ReadingOptions(private val host:Activity) {
     val input get()=prefs.getInt("input",0)
     val prefetch get()=prefs.getBoolean("prefetch",false)
     val gloss get()=prefs.getBoolean("gloss",true)
+    private val sizeIndex get()=prefs.getInt("size",1)
+    private val spacingIndex get()=prefs.getInt("spacing",1)
+    val fontSize get()=listOf(17f,19f,22f)[sizeIndex]
+    val spacing get()=listOf(1.4f,1.64f,1.85f)[spacingIndex]
     var once=false
     fun show() {
         val box=LinearLayout(host).apply { orientation=LinearLayout.VERTICAL; setPadding(42,16,42,18) }
@@ -23,6 +27,8 @@ class ReadingOptions(private val host:Activity) {
             box.addView(g)
             return g
         }
+        val size=group("正文字号",listOf("小","标准","大"),sizeIndex)
+        val leading=group("行距",listOf("紧凑","标准","宽松"),spacingIndex)
         val entry=group("补充问题",listOf("文字","语音优先","文字与语音"),input)
         val method=group("默认研究方式",listOf("联网深搜","直接解答 · 不检索网页"),if (direct) 1 else 0)
         fun toggle(title:String,on:Boolean)=CheckBox(host).apply { text=title; isChecked=on; box.addView(this) }
@@ -34,6 +40,8 @@ class ReadingOptions(private val host:Activity) {
         AlertDialog.Builder(host).setTitle("阅读与探索").setView(ScrollView(host).apply { addView(box) })
             .setNegativeButton("取消",null).setPositiveButton("保存") { _,_ ->
                 prefs.edit().putInt("input",entry.indexOfChild(entry.findViewById(entry.checkedRadioButtonId)))
+                    .putInt("size",size.indexOfChild(size.findViewById(size.checkedRadioButtonId)))
+                    .putInt("spacing",leading.indexOfChild(leading.findViewById(leading.checkedRadioButtonId)))
                     .putBoolean("direct",method.checkedRadioButtonId==method.getChildAt(1).id)
                     .putBoolean("auto",auto.isChecked).putBoolean("prefetch",analyze.isChecked)
                     .putBoolean("gloss",show.isChecked).apply()

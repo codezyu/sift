@@ -208,6 +208,14 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
         }
         return delete_page(state,n,req["branch"] == true);
     }
+    if op=="rename" {
+        let pages=state["pages"].as_array_mut().unwrap();
+        let n=resolve(pages,req["book"].as_str().ok_or("书页不存在")?)?;
+        let title=req["title"].as_str().map(str::trim).filter(|v|!v.is_empty()).ok_or("请填写标题")?;
+        pages[n]["title"]=json!(title);
+        state["epoch"]=json!(state["epoch"].as_u64().unwrap()+1);
+        return Ok(());
+    }
     if op=="labelBooks" {
         let pages=state["pages"].as_array_mut().unwrap();
         let tags=labels(&req["tags"]);
@@ -359,17 +367,17 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
             child["question"] = json!(question);
             child["anchor"] = json!(end);
             child["focusStart"] = json!(body(p)[..end-part.len()].encode_utf16().count());
-            if op=="summary" {
-                let prev=pages[id]["hideNotesThrough"].as_u64().unwrap_or(0);
-                pages[id]["hideNotesThrough"]=json!(prev.max(req["askedAt"].as_u64().unwrap_or(0)));
-            }
             pages.push(child);
             pages.len()-1
         }
         "setSummary" => {
-            let p = &pages[id];
-            if p["summary"]!=true { return Err("请先打开摘要页".into()); }
-            let parent = p["parent"].as_u64().ok_or("没有上页")? as usize;
+            let index=if let Some(key)=req["summaryKey"].as_str() { resolve(pages,key)? } else { id };
+            let p=&pages[index];
+            if p["summary"]!=true { return Err("请选择摘要".into()); }
+            let parent=p["parent"].as_u64().ok_or("没有上页")? as usize;
+            if index!=id && (parent!=id || p["head"]!=req["summaryVersion"]) {
+                return Err("摘要已变化，请重新查看".into());
+            }
             if pages[parent]["head"]!=p["base"] { return Err("原文已修改，请重新生成摘要".into()); }
             let excerpt=curation::material(p,req)?;
             let entry=json!({"text":excerpt,"base":p["base"]});
@@ -716,6 +724,21 @@ mod tests {
         assert_eq!(run(&mut db,&task).unwrap()["skip"],true);
         let result=run(&mut db,&json!({"op":"read"})).unwrap();
         assert_eq!(result["pages"][0]["tags"],json!(["手动"]));
+    }
+
+    #[test]
+    fn pin_from_article_checks_parent_and_summary_version() {
+        let mut s=branch();
+        s["current"]=json!(0);
+        s["pages"][1]["summary"]=json!(true);
+        s["pages"][1]["scrollKey"]=json!("draft");
+        let mut req=json!({"op":"setSummary","epoch":1,"whole":true,"summaryKey":"draft","summaryVersion":3});
+        assert!(apply(&mut s,&req).is_err());
+        req["summaryVersion"]=json!(0);
+        apply(&mut s,&req).unwrap();
+        assert_eq!(s["current"],0);
+        assert_eq!(s["pages"][0]["abstracts"][0]["text"],"第一句第二句");
+        assert_eq!(body(&s["pages"][0]),"原文");
     }
 
     #[test]

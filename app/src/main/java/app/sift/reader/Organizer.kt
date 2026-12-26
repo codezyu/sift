@@ -173,8 +173,8 @@ internal class Organizer(
                 AlertDialog.Builder(host).setItems(arrayOf("保留","锁定","删除","恢复普通","修改这一段")) { _,i ->
                     if (i<4) {
                         if (doc.parts[n].mark!=Mark.entries[i]) change(n,Mark.entries[i])
-                    } else if (part.mark==Mark.LOCK) toast("先解锁并应用标记")
-                    else if (doc.dirty) toast("请先应用标记，再修改文字")
+                    } else if (part.mark==Mark.LOCK) toast("先解锁并保存修改")
+                    else if (doc.dirty) toast("请先保存修改，再修改文字")
                     else { dialog.dismiss(); edit(part.start,part.end) }
                 }.show()
                 true
@@ -210,7 +210,7 @@ internal class Organizer(
         if ((only || op=="adopt" || op=="setSummary") && doc.count==0) { toast("请先标记保留或锁定的文字"); return }
         if (doc.parts.all { it.mark==Mark.DELETE }) { toast("至少保留一段正文"); return }
         if (op=="tidy" && doc.parts.none { it.mark==Mark.NORMAL }) {
-            toast("没有可改写的普通文字，可直接应用标记")
+            toast("没有可改写的普通文字，可直接保存修改")
             return
         }
         val args=JSONObject()
@@ -218,9 +218,9 @@ internal class Organizer(
         val title=when {
             only -> "仅保留所选"
             op=="tidy" -> "AI 整理"
-            op=="adopt" -> "采纳所选到上页"
-            op=="setSummary" -> "采纳为 TL;DR"
-            else -> "应用标记"
+            op=="adopt" -> "将选段补入上页"
+            op=="setSummary" -> "固定到文首"
+            else -> "保存修改"
         }
         val count=doc.parts.count { it.mark==Mark.DELETE }
         val note=when {
@@ -258,12 +258,12 @@ internal class Organizer(
         counter.gravity=Gravity.CENTER
         main.addView(counter,-1,dp(32))
         val bottom=group(true)
-        even(bottom,"只留所选") { confirm("curate",true) }
-        even(bottom,"应用标记") { confirm("curate") }
+        even(bottom,"只保留所选") { confirm("curate",true) }
+        even(bottom,"保存修改") { confirm("curate") }
         main.addView(bottom)
         val other=group(true)
         even(other,"AI 整理") { confirm("tidy") }
-        if (child) even(other,"采纳所选") { confirm(if(summary) "setSummary" else "adopt") }
+        if (child) even(other,if (summary) "固定到文首" else "补入上页") { confirm(if(summary) "setSummary" else "adopt") }
         main.addView(other)
         status()
         dialog.setContentView(main)

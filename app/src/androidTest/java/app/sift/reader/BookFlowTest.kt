@@ -59,10 +59,15 @@ class BookFlowTest {
                 }
                 wait("选择",true)
                 wait(title,true)
+                wait("已选 1")
+                wait("融合")
                 wait("删除")
                 wait("取消",true)
                 wait(title,true)
                 wait(body)
+                wait("★")
+                wait("生成摘要")
+                wait("⋯")
                 Thread.sleep(240)
                 fun touch(action:Int) {
                     screen.onActivity { host ->
@@ -81,7 +86,8 @@ class BookFlowTest {
                     val article=find(host.window.decorView,body) as ReadingText
                     check(article.selectedRange!=null)
                     val panel=checkNotNull(article.visiblePanel)
-                    check(find(panel,"原选区")!=null && find(panel,"直接解答")!=null && find(panel,"联网深搜")!=null)
+                    check(find(panel,"直接解答")!=null && find(panel,"联网深搜")!=null)
+                    check(find(panel,"⋯")!=null && find(panel,"原选区")==null && find(panel,"复制")==null)
                     check(find(panel,"开始深搜")==null)
                     check(article.clearRange())
                     host.onBackPressed()
