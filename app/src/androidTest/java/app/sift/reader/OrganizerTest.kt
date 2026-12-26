@@ -77,11 +77,14 @@ class OrganizerTest {
         val file=File.createTempFile("rewrite",".db",InstrumentationRegistry.getInstrumentation().targetContext.cacheDir)
         try {
             val path=file.path
-            dispatch(path,"""{"op":"new","text":"前文。选句。后文。","epoch":0}""")
+            dispatch(path,"""{"op":"new","text":"句前甲选句。句后乙","epoch":0}""")
             val calls=mutableListOf<Role>()
             val client=ResearchClient(path) { role,req,_ ->
                 calls.add(role)
-                check(!req.toString().contains("前文。") && !req.toString().contains("后文。"))
+                val input=JSONObject(req.getJSONArray("messages").getJSONObject(1).getString("content"))
+                check(!req.toString().contains("句前甲") && !req.toString().contains("句后乙"))
+                check(input.getString(if (role==Role.RESEARCH) "focus" else "selection")==
+                    if (calls.size==1) "选句。" else "改句。")
                 if (role==Role.RESEARCH) JSONObject("""{"content":"查证信息","server_tool_calls":[{"calls":[
                     {"type":"deepseek_web_search","status":"completed","kind":"search","action":{"type":"search"},
                     "sources":[{"url":"https://example.org/"}]}]}]}""")
@@ -94,7 +97,7 @@ class OrganizerTest {
             check(calls==listOf(Role.REVISE))
             val revised=change(1,true).getJSONArray("pages").getJSONObject(0).getJSONArray("versions").getJSONObject(2)
             check(calls==listOf(Role.REVISE,Role.RESEARCH,Role.REVISE))
-            check(revised.getString("text")=="前文。核实。后文。" && revised.has("verification"))
+            check(revised.getString("text")=="句前甲核实。句后乙" && revised.has("verification"))
         } finally { file.delete() }
     }
 }

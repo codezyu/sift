@@ -52,6 +52,15 @@ class BookFlowTest {
                 }
                 wait("书库",true)
                 wait("未分类",true)
+                screen.onActivity { host ->
+                    val buttons=arrayListOf<View>()
+                    host.window.decorView.findViewsWithText(buttons,"删除书页 "+title,View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+                    check(buttons.single().isClickable)
+                }
+                wait("选择",true)
+                wait(title,true)
+                wait("删除")
+                wait("取消",true)
                 wait(title,true)
                 wait(body)
                 Thread.sleep(240)
