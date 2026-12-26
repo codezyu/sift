@@ -818,7 +818,8 @@ class ReaderActivity : Activity() {
         })
         bar.addView(action("⋯") { menu() }.apply { textSize=24f; contentDescription="更多操作" })
         val content = stack()
-        content.setPadding(dp(25),dp(58),dp(25),dp(72))
+        val gutter=dp(25)
+        content.setPadding(gutter,dp(58),gutter,dp(72))
         val foot = stack(true).apply { gravity = Gravity.CENTER }
         fun controls(show:Boolean) {
             toolsVisible=show
@@ -945,14 +946,7 @@ class ReaderActivity : Activity() {
                     val spans = article.text as? Spannable
                     marked=spans?.getSpans(offset,offset,BackgroundColorSpan::class.java)
                         ?.any { it.backgroundColor==ReadingNotes.changeColor }==true
-                    picture = spans?.getSpans(offset,offset,ImageSpan::class.java)?.firstOrNull { span ->
-                        val layout = article.layout
-                        val start = spans.getSpanStart(span)
-                        val line = layout.getLineForOffset(start)
-                        val left = article.totalPaddingLeft+layout.getPrimaryHorizontal(start)
-                        event.x in left..(left+span.drawable.bounds.width()) &&
-                            event.y.toInt()-article.totalPaddingTop in layout.getLineTop(line)..layout.getLineBottom(line)
-                    }
+                    picture = article.pictureAt(event.x,event.y)
                 }
                 false
             }
@@ -971,7 +965,14 @@ class ReaderActivity : Activity() {
                 else controls(!toolsVisible)
             }
         }
-        content.addView(article)
+        if (imageData?.has("images")==true || imageData?.has("figures")==true) {
+            content.clipToPadding=false
+            article.setArticleGutter(gutter,options.spacing)
+            content.addView(article,LinearLayout.LayoutParams(-1,-2).apply {
+                leftMargin=-gutter
+                rightMargin=-gutter
+            })
+        } else content.addView(article)
         notice(content)
         val change = version.optJSONObject("change") ?: source
         if (change != null && !original && positions.getBoolean("highlight",true)) {
@@ -1149,13 +1150,14 @@ class ReaderActivity : Activity() {
             .setNegativeButton("继续修改") { _,_ -> editSelection(start,end) }.show()
     }
 
-    internal fun renderImages(view: TextView, origin: JSONObject, retry: TextView, notes:ReadingNotes,
+    internal fun renderImages(view: ReadingText, origin: JSONObject, retry: TextView, notes:ReadingNotes,
                               loader:coil.ImageLoader = if (origin.has("figures")) WebSource.pictureLoader(this) else imageLoader) {
         val figures = origin.optJSONArray("figures")
         val images = figures ?: origin.optJSONArray("images") ?: return
         val spans = view.text as? Spannable ?: return
-        val width = view.width - view.totalPaddingLeft - view.totalPaddingRight
-        if (width <= 0) return
+        val width=view.width
+        val column=width-view.totalPaddingLeft-view.totalPaddingRight
+        if (column<=0) return
         retry.visibility = View.GONE
         retry.setOnClickListener { renderImages(view,origin,retry,notes,loader) }
         imageJob?.cancel()
@@ -1180,18 +1182,15 @@ class ReaderActivity : Activity() {
                     val result = loader.execute(request) as? SuccessResult ?: continue
                     if (!view.isAttachedToWindow) return@launch
                     val drawable = result.drawable.mutate()
-                    val w = drawable.intrinsicWidth.coerceIn(1,width)
-                    val h = (drawable.intrinsicHeight.toFloat() * w / drawable.intrinsicWidth.coerceAtLeast(1)).toInt().coerceIn(1,dp(1400))
-                    drawable.setBounds(0,0,w,h)
-                    val span=if (figure==null) ImageSpan(drawable,url)
-                        else ResearchPicture(drawable,url,figure.getString("url"))
+                    val span=if (figure==null) ArticlePicture(drawable,url,width,column)
+                        else ResearchPicture(drawable,url,figure.getString("url"),width,column)
                     val reader=scroll
                     val layout=view.layout
                     val track=reader!=null && view===activeText && layout!=null && reader.scrollY>view.top
                     val anchor=if (track) layout.getLineStart(layout.getLineForVertical(reader!!.scrollY-view.top-view.totalPaddingTop)) else 0
                     val oldY=if (track) layout.getLineTop(layout.getLineForOffset(anchor)) else 0
                     val oldScroll=reader?.scrollY
-                    spans.setSpan(span,start,start+marker.length,Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    view.insertPicture(span,start,start+marker.length)
                     if (track && start<anchor) view.post {
                         if (view===activeText && reader!!.scrollY==oldScroll && view.layout!=null) {
                             reader.scrollBy(0,view.layout.getLineTop(view.layout.getLineForOffset(anchor))-oldY)

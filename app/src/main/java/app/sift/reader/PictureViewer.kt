@@ -3,6 +3,10 @@ package app.sift.reader
 import android.app.Activity
 import android.app.Dialog
 import android.graphics.Color
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.drawable.Drawable
+import kotlin.math.roundToInt
 import android.graphics.Matrix
 import android.graphics.RectF
 import android.text.style.ImageSpan
@@ -11,8 +15,28 @@ import android.widget.*
 import coil.load
 import coil.imageLoader
 
-internal class ResearchPicture(drawable:android.graphics.drawable.Drawable, image:String,
-                               val pageUrl:String) : ImageSpan(drawable,image)
+// Keep the marker in the same text layout for selection and scroll anchors. ReadingText
+// draws the image after TextView restores its canvas, outside the text padding.
+internal open class ArticlePicture(drawable:Drawable,image:String,width:Int,private val column:Int) :
+    ImageSpan(drawable,image) {
+    init {
+        val height=(width.toDouble()*drawable.intrinsicHeight/drawable.intrinsicWidth.coerceAtLeast(1))
+            .roundToInt().coerceAtLeast(1)
+        drawable.setBounds(0,0,width,height)
+    }
+
+    override fun getSize(paint:Paint,text:CharSequence,start:Int,end:Int,fm:Paint.FontMetricsInt?):Int {
+        super.getSize(paint,text,start,end,fm)
+        return column
+    }
+
+    override fun draw(canvas:Canvas,text:CharSequence,start:Int,end:Int,x:Float,top:Int,y:Int,bottom:Int,paint:Paint) {
+        // Reserved here, painted once in the full-width pass.
+    }
+}
+
+internal class ResearchPicture(drawable:Drawable,image:String,val pageUrl:String,width:Int,column:Int) :
+    ArticlePicture(drawable,image,width,column)
 
 internal fun showPicture(host: Activity, picture: ImageSpan) {
     val dialog = Dialog(host,android.R.style.Theme_Material_NoActionBar_Fullscreen)

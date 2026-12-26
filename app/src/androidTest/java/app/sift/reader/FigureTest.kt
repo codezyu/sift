@@ -2,6 +2,11 @@ package app.sift.reader
 
 import android.app.Dialog
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.drawable.BitmapDrawable
+import android.view.View
+import android.widget.LinearLayout
 import android.text.Spannable
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
@@ -18,6 +23,57 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicInteger
 
 class FigureTest {
+    @Test fun fullWidthImageKeepsTextGuttersAndBothEdgesAreTappable() {
+        ActivityScenario.launch(ReaderActivity::class.java).use { screen ->
+            screen.onActivity { host ->
+                val marker="〔图 1〕"
+                val body="图前文字\n\n$marker\n\n图后文字"
+                val gutter=50
+                val width=640
+                val column=width-2*gutter
+                val article=ReadingText(host).apply {
+                    textSize=18f
+                    includeFontPadding=false
+                    setText(body,TextView.BufferType.SPANNABLE)
+                    setArticleGutter(gutter,1.85f)
+                }
+                val page=LinearLayout(host).apply {
+                    orientation=LinearLayout.VERTICAL
+                    setPadding(gutter,0,gutter,0)
+                    clipToPadding=false
+                    addView(article,LinearLayout.LayoutParams(-1,-2).apply {
+                        leftMargin=-gutter
+                        rightMargin=-gutter
+                    })
+                }
+                val src=Bitmap.createBitmap(40,30,Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
+                val pic=ArticlePicture(BitmapDrawable(host.resources,src),"https://pic.zhimg.com/a.png",width,column)
+                val start=body.indexOf(marker)
+                article.insertPicture(pic,start,start+marker.length)
+                page.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
+                page.layout(0,0,width,page.measuredHeight)
+                check(article.width==width && article.layout.width==column && article.totalPaddingLeft==gutter)
+                val layout=article.layout
+                val line=layout.getLineForOffset(start)
+                val height=layout.getLineBottom(line)-layout.getLineTop(line)
+                check(pic.drawable.bounds.height()==480)
+                check(height in 480 until 480+article.lineHeight)
+                val y=article.totalPaddingTop+layout.getLineTop(line)+240
+                val output=Bitmap.createBitmap(width,page.height,Bitmap.Config.ARGB_8888)
+                page.draw(Canvas(output))
+                for (x in listOf(1,width/2,width-2)) {
+                    check(output.getPixel(x,y)==Color.BLUE)
+                    check(article.pictureAt(x.toFloat(),y.toFloat())===pic)
+                }
+                check(article.pictureAt(10f,article.totalPaddingTop+8f)==null)
+                val tall=ArticlePicture(BitmapDrawable(host.resources,
+                    Bitmap.createBitmap(20,240,Bitmap.Config.ARGB_8888)),"tall",width,column)
+                check(tall.drawable.bounds.height()==width*12)
+            }
+        }
+    }
+
     @Test fun imageRendersAtModelPositionWithoutCredentials() {
         val notes = ReadingNotes("第一段\n\n〔配图 1〕\n\n第二段",emptyList(),1f)
         val images = JSONObject("""{"figures":[{"image":"https://images.example.org/chart.png","url":"https://example.org/source"}]}""")
@@ -63,7 +119,7 @@ class FigureTest {
                     if (span!=null) {
                         check(text.getSpanStart(span)==notes.body.indexOf("〔配图"))
                         check(span.pageUrl=="https://example.org/source")
-                        check(span.drawable.bounds.width()>0)
+                        check(span.drawable.bounds.width()==article.width)
                         loaded=true
                     }
                 }

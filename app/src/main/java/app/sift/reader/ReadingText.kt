@@ -10,6 +10,7 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.icu.text.BreakIterator
+import android.text.Spanned
 import android.view.*
 import android.widget.LinearLayout
 import android.widget.PopupWindow
@@ -26,6 +27,8 @@ internal class ReadingText(context: Context) : TextView(context) {
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color=Color.rgb(157,65,41); strokeWidth=2*density }
     private val shade = Paint().apply { color=Color.argb(90,220,150,91) }
     private val highlight = Path()
+    private val visibleArea=Rect()
+    private var hasPictures=false
     private var leftEdge = -1
     private var rightEdge = -1
     private var downX = 0f
@@ -164,8 +167,48 @@ if (adopt!=null) "采纳选中" else null,"复制","全选")
 
     override fun performClick() = super.performClick()
 
+    fun setArticleGutter(gutter:Int,spacing:Float) {
+        setPadding(gutter,paddingTop,gutter,paddingBottom)
+        // A line multiplier would also multiply each image's height by the reading preference.
+        val metrics=paint.fontMetricsInt
+        setLineSpacing((metrics.descent-metrics.ascent)*(spacing-1f),1f)
+    }
+
+    fun insertPicture(picture:ArticlePicture,start:Int,end:Int) {
+        hasPictures=true
+        (text as android.text.Spannable).setSpan(picture,start,end,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+
+    fun pictureAt(x:Float,y:Float):ArticlePicture? {
+        val lines=layout ?: return null
+        if (!hasPictures || x<0 || x>=width) return null
+        val content=text as Spanned
+        val local=y-totalPaddingTop
+        val line=lines.getLineForVertical(local.toInt())
+        val top=lines.getLineTop(line)
+        return content.getSpans(lines.getLineStart(line),lines.getLineEnd(line),ArticlePicture::class.java)
+            .firstOrNull { local>=top && local<top+it.drawable.bounds.height() }
+    }
+
+    private fun drawPictures(canvas:Canvas) {
+        val lines=layout ?: return
+        if (!canvas.getClipBounds(visibleArea)) return
+        val first=lines.getLineForVertical(visibleArea.top-totalPaddingTop)
+        val last=lines.getLineForVertical(visibleArea.bottom-totalPaddingTop)
+        val content=text as Spanned
+        val pictures=content.getSpans(lines.getLineStart(first),lines.getLineEnd(last),ArticlePicture::class.java)
+        for (picture in pictures) {
+            val line=lines.getLineForOffset(content.getSpanStart(picture))
+            val saved=canvas.save()
+            canvas.translate(0f,(totalPaddingTop+lines.getLineTop(line)).toFloat())
+            picture.drawable.draw(canvas)
+            canvas.restoreToCount(saved)
+        }
+    }
+
     override fun onDraw(canvas:Canvas) {
         super.onDraw(canvas)
+        if (hasPictures) drawPictures(canvas)
         if (leftEdge<0 || rightEdge>text.length || layout==null) return
         highlight.reset()
         layout.getSelectionPath(leftEdge,rightEdge,highlight)
