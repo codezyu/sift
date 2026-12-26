@@ -139,6 +139,7 @@ class ReaderActivity : Activity() {
     private var fromHistory=false
     private var jumpQuote:JSONObject?=null
     private var readingSource=false
+    private var toolsVisible=false
     private var currentNotes:ReadingNotes?=null
     private var refreshJob:Job?=null
     private var lastCompleted=setOf<java.util.UUID>()
@@ -483,6 +484,8 @@ class ReaderActivity : Activity() {
         feed.container = null; results.container = null
         history.record(page,if (preview==null) id else -1)
         val child = page.has("parent")
+        val layer=FrameLayout(this)
+        root.addView(layer,LinearLayout.LayoutParams(-1,0,1f))
         val bar = stack(true)
         if (options.automatic && !child && !original) bar.addView(action("仅本次手动") { options.once=true; message("下一次选词会先显示面板") })
         bar.setPadding(dp(10),dp(4),dp(10),dp(4))
@@ -499,11 +502,15 @@ class ReaderActivity : Activity() {
         } else {
             bar.addView(action("更多") { menu() })
         }
-        root.addView(bar)
-        root.addView(rule(),-1,1)
-
         val content = stack()
-        content.setPadding(dp(25),dp(31),dp(25),dp(42))
+        content.setPadding(dp(25),dp(58),dp(25),dp(72))
+        val foot = stack(true).apply { gravity = Gravity.CENTER }
+        fun controls(show:Boolean) {
+            toolsVisible=show
+            bar.visibility=if (show) View.VISIBLE else View.GONE
+            foot.visibility=bar.visibility
+        }
+        content.setOnClickListener { if (activeText?.clearRange()!=true) controls(!toolsVisible) }
         var depth = 0
         var ancestor = page
         while (ancestor.has("parent")) {
@@ -516,6 +523,7 @@ class ReaderActivity : Activity() {
             } else
             if (page.optBoolean("summary")) "文章摘要" else
             if (page.optBoolean("direct")) "直接解答 · 未联网检索" else
+            if (page.has("references")) "融合文章" else
             if (page.has("evidence")) (if (child) "联网研究   /   DeepSeek · 第 $depth 层" else "联网搜索   /   DeepSeek") else
             if (child) "研究笔记   /   第 $depth 层" else "我的书页",13,clay))
         content.addView(label(page.getString("title"),29).apply {
@@ -596,6 +604,7 @@ class ReaderActivity : Activity() {
             }
         }
         activeText=article
+        article.onSelectionBegin={ controls(false) }
         fun withSelection(a:Int,b:Int,submit:(JSONObject)->Unit) {
             val from=notes.sourceOffset(a)
             val to=notes.sourceOffset(b)
@@ -631,7 +640,7 @@ class ReaderActivity : Activity() {
         }
         val imageData = page.optJSONObject("evidence")?.takeIf { it.has("figures") }
             ?: page.optJSONObject("origin")
-        if (children.isNotEmpty() || imageData!=null) {
+        run {
             var tapped: Int? = null
             var picture: ImageSpan? = null
             article.setOnTouchListener { _,event ->
@@ -653,7 +662,8 @@ class ReaderActivity : Activity() {
             article.setOnClickListener {
                 val image = picture
                 if (image != null) showPicture(this,image)
-                else tapped?.let { if (it<0 && source!=null) fusionDetail(source) else open(it) }
+                else if (tapped!=null) tapped?.let { if (it<0 && source!=null) fusionDetail(source) else open(it) }
+                else controls(!toolsVisible)
             }
         }
         content.addView(article)
@@ -699,13 +709,25 @@ class ReaderActivity : Activity() {
         if (source != null && !original) {
             content.addView(action("查看融合前后与来源") { fusionDetail(source) })
         }
-        content.addView(label(if (preview != null) "临时阅读 · 加入书库或首次探索成功后保存。" else if (original) "原始版本保留在设备上" else
-            "长按文字进行联网深搜。采纳后才会改写上页，可随时撤销。",14,muted).apply {
-            setPadding(0,dp(24),0,0)
-        })
+        if (child || preview==null) {
+            content.addView(action(if (child) "查看探索路径" else "回顾思路") { pathDialog(id,!child) })
+        }
+        if (child && !original) {
+            val summary=page.optBoolean("summary")
+            content.addView(action(if (summary) "采纳为 TL;DR" else "采纳到上页") {
+                request(if (summary) "setSummary" else "adopt",JSONObject().put("whole",true))
+            })
+        }
         val reader = ScrollView(this)
         reader.addView(content)
-        root.addView(reader,LinearLayout.LayoutParams(-1,0,1f))
+        layer.addView(reader,FrameLayout.LayoutParams(-1,-1))
+        reader.setOnTouchListener { _,event ->
+            if (event.actionMasked==MotionEvent.ACTION_MOVE) {
+                controls(false)
+                readingSource=false
+            }
+            false
+        }
         scroll = reader
         fun observeArea() {
             val layout=article.layout ?: return
@@ -720,8 +742,6 @@ class ReaderActivity : Activity() {
         reader.post { if (activeText===article) observeArea() }
         positionKey = if (preview != null) "" else scrollKey(original)
         val saved = positions.getInt(positionKey,0)
-        root.addView(rule(),-1,1)
-        val foot = stack(true).apply { gravity = Gravity.CENTER }
         if (original) {
             foot.addView(action("回到当前版本") { savePosition(); original = false; render() })
         } else {
@@ -735,7 +755,11 @@ class ReaderActivity : Activity() {
                 request("summary",JSONObject().put("whole",true).put("question","文章摘要"))
             })
         }
-        root.addView(foot)
+        bar.setBackgroundColor(Color.rgb(250,248,241))
+        foot.setBackgroundColor(Color.rgb(250,248,241))
+        layer.addView(bar,FrameLayout.LayoutParams(-1,-2,Gravity.TOP))
+        layer.addView(foot,FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM))
+        controls(toolsVisible)
         setContentView(root)
         imageData?.let { sourceInfo ->
             article.post { renderImages(article,sourceInfo,retry,notes) }
@@ -832,7 +856,18 @@ class ReaderActivity : Activity() {
                     drawable.setBounds(0,0,w,h)
                     val span=if (figure==null) ImageSpan(drawable,url)
                         else ResearchPicture(drawable,url,figure.getString("url"))
+                    val reader=scroll
+                    val layout=view.layout
+                    val track=reader!=null && view===activeText && layout!=null && reader.scrollY>view.top
+                    val anchor=if (track) layout.getLineStart(layout.getLineForVertical(reader!!.scrollY-view.top-view.totalPaddingTop)) else 0
+                    val oldY=if (track) layout.getLineTop(layout.getLineForOffset(anchor)) else 0
+                    val oldScroll=reader?.scrollY
                     spans.setSpan(span,start,start+marker.length,Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    if (track && start<anchor) view.post {
+                        if (view===activeText && reader!!.scrollY==oldScroll && view.layout!=null) {
+                            reader.scrollBy(0,view.layout.getLineTop(view.layout.getLineForOffset(anchor))-oldY)
+                        }
+                    }
                     success = true
                     break
                 }
@@ -1271,6 +1306,7 @@ class ReaderActivity : Activity() {
     }
     private fun switchTab(next: Tab) {
         if (busy) return
+        toolsVisible=false
         if (returnToSource && preview != null) {
             returnToSource = false
             preview = null
@@ -1372,8 +1408,7 @@ class ReaderActivity : Activity() {
                 }
                 val panel = stack()
                 feed.container = panel
-                feed.items=emptyList()
-                offsets[Tab.HOME]=0
+                if (feed.items.isNotEmpty()) paintCards(feed)
                 body.setOnScrollChangeListener { _,_,_,_,_ -> markVisibleCards() }
                 panel.addOnLayoutChangeListener { _,_,_,_,_,_,_,_,_ -> markVisibleCards() }
                 content.addView(panel)

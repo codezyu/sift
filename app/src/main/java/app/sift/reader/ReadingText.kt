@@ -36,6 +36,7 @@ internal class ReadingText(context: Context) : TextView(context) {
     private val character by lazy { BreakIterator.getCharacterInstance(Locale.CHINESE) }
     private val word by lazy { BreakIterator.getWordInstance(Locale.CHINESE) }
     var researchPanel: ((Int,Int,Boolean)->View?)? = null
+    var onSelectionBegin:(()->Unit)?=null
     var onClear: (() -> Unit)? = null
     var wordRange: ((Int)->Pair<Int,Int>?)? = null
     private var fresh=false
@@ -62,6 +63,7 @@ if (adopt!=null) "采纳选中" else null,"复制","全选")
         val a=bounds?.first ?: word.preceding(offset+1).coerceAtLeast(0)
         val b=bounds?.second ?: word.following(offset).let { if (it<0) value.length else it }
         if (a>=b || value.substring(a,b).isBlank()) return@Runnable
+        onSelectionBegin?.invoke()
         leftEdge=a
         rightEdge=b
         drag=2
@@ -235,7 +237,7 @@ if (adopt!=null) "采纳选中" else null,"复制","全选")
         val left=(center-panel.measuredWidth/2).toInt().coerceIn(0,(width-panel.measuredWidth).coerceAtLeast(0))
         popup=PopupWindow(panel,panel.measuredWidth,panel.measuredHeight,custom!=null).apply {
             setTouchModal(false)
-            isOutsideTouchable=true
+            isOutsideTouchable=false
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
             softInputMode=WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
             setOnDismissListener {
