@@ -7,7 +7,7 @@ import android.widget.EditText
 import org.json.JSONObject
 
 object PromptSettings {
-    private val labels = linkedMapOf("gloss" to "术语预分析","topics" to "主题推荐","rank" to "知乎推荐筛选","common" to "通用写作风格","search" to "联网深搜","figures" to "深搜配图","direct" to "直接解答",
+    private val labels = linkedMapOf("combine" to "融合两篇","gloss" to "术语预分析","topics" to "主题推荐","rank" to "知乎推荐筛选","common" to "通用写作风格","search" to "联网深搜","figures" to "深搜配图","direct" to "直接解答",
         "analysis" to "研究分析","comments" to "评论归纳","commentMerge" to "评论融合","summary" to "文章摘要","merge" to "采纳融合","tags" to "自动标签")
     private fun prefs(ctx:Context) = ctx.getSharedPreferences("model-prompts",Context.MODE_PRIVATE)
     fun snapshot(ctx:Context,args:JSONObject):JSONObject {
@@ -15,7 +15,7 @@ object PromptSettings {
             args.optBoolean("direct") -> listOf("direct")
             args.getString("op")=="commentMerge" -> listOf("commentMerge")
             args.getString("op")=="adopt" -> listOf("merge")
-            args.getString("op") in listOf("tags","summary") -> listOf(args.getString("op"))
+            args.getString("op") in listOf("tags","summary","combine") -> listOf(args.getString("op"))
             else -> listOf("search","analysis","figures")
         }
         return JSONObject().apply {

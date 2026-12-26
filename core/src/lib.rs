@@ -149,12 +149,49 @@ fn labels(value:&Value) -> Value {
     json!(result)
 }
 
+fn resolve(pages:&[Value],key:&str) -> Result<usize> {
+    pages.iter().enumerate().position(|(i,p)| {
+        let identity = if let Some(n) = p["positionId"].as_u64() { n.to_string() }
+            else { p["scrollKey"].as_str().map(str::to_owned).unwrap_or_else(||format!("book:{i}")) };
+        identity==key
+    }).ok_or_else(||"原书页已删除，任务已停止".into())
+}
+
+fn inputs<'a>(pages:&'a [Value],req:&Value)->Result<Vec<&'a Value>> {
+    let refs=req["books"].as_array().ok_or("缺少书页")?;
+    if refs.len()!=2 || refs[0]["key"]==refs[1]["key"] { return Err("请选择两篇不同的书页".into()); }
+    refs.iter().map(|v| {
+        let p=&pages[resolve(pages,v["key"].as_str().ok_or("书页标识缺失")?)?];
+        if p["head"]!=v["version"] || p["parent"].is_number() { return Err("来源已改变，请重新选择书页".into()); }
+        Ok(p)
+    }).collect()
+}
+
 fn apply(state: &mut Value, req: &Value) -> Result<()> {
     let op = req["op"].as_str().ok_or("缺少操作")?;
     if op == "read" { return Ok(()); }
     if req["epoch"] != state["epoch"] { return Err("页面已更新，请重新打开后操作".into()); }
     let id = state["current"].as_u64().unwrap_or(0) as usize;
-    if op == "delete" { return delete_page(state,id,req["branch"] == true); }
+    if op == "delete" {
+        let n=match req["book"].as_str() {
+            Some(key)=>resolve(state["pages"].as_array().unwrap(),key)?,
+            None=>id
+        };
+        if req["expectedHead"].is_number() && state["pages"][n]["head"]!=req["expectedHead"] {
+            return Err("书页已更新，请重新确认".into());
+        }
+        return delete_page(state,n,req["branch"] == true);
+    }
+    if op=="labelBooks" {
+        let pages=state["pages"].as_array_mut().unwrap();
+        let tags=labels(&req["tags"]);
+        for key in req["keys"].as_array().ok_or("没有选择书页")? {
+            let n=resolve(pages,key.as_str().ok_or("书页不存在")?)?;
+            pages[n]["tags"]=tags.clone();
+        }
+        state["epoch"]=json!(state["epoch"].as_u64().unwrap()+1);
+        return Ok(());
+    }
     let next_key = format!("revision:{}",state["epoch"]);
     let pages = state["pages"].as_array_mut().unwrap();
     let count = pages.len();
@@ -164,6 +201,19 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
         return Err("后台已更新正文，请先查看最新版本".into());
     }
     let target = match op {
+        "combine" => {
+            let pair=inputs(pages,req)?;
+            let answer=research::answer(&req["analysis"])?;
+            let (title,content)=answer.split_once('\n').filter(|(_,s)| !s.trim().is_empty())
+                .map(|(t,s)|(t.trim_start_matches('#').trim(),s.trim())).unwrap_or(("融合文章",answer));
+            let mut root=page(&title.chars().take(80).collect::<String>(),content);
+            root["references"]=Value::Array(pair.iter().enumerate().map(|(i,p)|json!({
+                "key":req["books"][i]["key"],"version":p["head"],"title":p["title"],"url":p["origin"]["url"]
+            })).collect());
+            root["session"]=req["session"].clone();
+            pages.push(root);
+            pages.len()-1
+        }
         "saveBranch" => {
             let p=&pages[id];
             if p["parent"].is_null() { return Err("本文已在书库".into()); }
@@ -335,18 +385,14 @@ fn run(db: &mut Connection, req: &Value) -> Result<Value> {
     let epoch = state["epoch"].clone();
     let old_count = state["pages"].as_array().unwrap().len();
     if let Some(task) = background {
-        if !matches!(req["op"].as_str(), Some("search" | "research" | "summary" | "adopt" | "tags" | "commentMerge")) {
+        if !matches!(req["op"].as_str(), Some("search" | "combine" | "research" | "summary" | "adopt" | "tags" | "commentMerge")) {
             return Err("不支持后台修改正文".into());
         }
         let pages = state["pages"].as_array().unwrap();
         if pages.iter().any(|p| contains_result(p,task)) { return Ok(state); }
-        if req["op"] != "search" && req["preview"].is_null() {
+        if req["op"] != "search" && req["op"]!="combine" && req["preview"].is_null() {
             let key = req["sourceKey"].as_str().ok_or("缺少来源书页")?;
-            let index = pages.iter().enumerate().position(|(i,p)| {
-                let identity = if let Some(n) = p["positionId"].as_u64() { n.to_string() }
-                    else { p["scrollKey"].as_str().map(str::to_owned).unwrap_or_else(||format!("book:{i}")) };
-                identity == key
-            }).ok_or("原书页已删除，任务已停止")?;
+            let index = resolve(pages,key)?;
             if req["op"]=="tags" && pages[index]["tags"].as_array().is_some_and(|a| !a.is_empty()) {
                 return Ok(json!({"skip":true}));
             }
@@ -478,6 +524,22 @@ mod tests {
         delete_page(&mut tree,0,true).unwrap();
         assert_eq!(tree["pages"],json!([]));
         assert!(tree["current"].is_null());
+    }
+
+    #[test]
+    fn combine_preserves_sources_and_rejects_stale_versions() {
+        let mut db=Connection::open_in_memory().unwrap();
+        for (i,text) in ["一","二"].iter().enumerate() {
+            run(&mut db,&json!({"op":"new","text":text,"epoch":i})).unwrap();
+        }
+        let mut req=json!({"op":"combine","taskId":"ab","books":[{"key":"revision:0","version":0},{"key":"revision:1","version":0}],"analysis":{"content":"比较\\n综合观点"}});
+        let result=run(&mut db,&req).unwrap();
+        assert_eq!(result["current"],1);
+        assert_eq!(body(&result["pages"][0]),"一");
+        assert_eq!(result["pages"][2]["references"][1]["title"],"二");
+        run(&mut db,&json!({"op":"edit","epoch":2,"text":"变更"})).unwrap();
+        req["taskId"]=json!("cd");
+        assert!(run(&mut db,&req).is_err());
     }
 
     #[test]

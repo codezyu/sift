@@ -21,7 +21,7 @@ class TabsTest {
                 text = ReadingText(activity).apply {
                     setText("第一句。选择📚正文。\n\n下一段。",TextView.BufferType.SPANNABLE)
                     textSize=20f
-                    researchPanel = { _,_,_ -> TextView(activity).apply { text="直接解答" } }
+                    researchPanel = { _,_,_ -> TextView(activity).apply { this.text="直接解答" } }
                     adopt = { _,_ -> }
                 }
                 dialog=android.app.Dialog(activity)

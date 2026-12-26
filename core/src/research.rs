@@ -115,6 +115,7 @@ fn chat(req:&Value, role:&str, data: Value) -> Value {
         .unwrap_or_else(||defaults[k].as_str().unwrap());
     let format=match role {
         "tags"=>"仅返回由 1 至 3 个简短字符串组成的 JSON 数组。",
+        "combine"=>"首行只写标题，换行后写正文，使用 [1] 和 [2] 标明原文出处。",
         "merge"=>"只返回替换段落正文。",
         _=>"",
     };
@@ -152,6 +153,13 @@ pub(super) fn plan(state:&Value, req:&Value) -> Result<Value> {
     let p = &pages[state["current"].as_u64().unwrap_or(0) as usize];
     if req["op"] != "search" && p.is_null() { return Err("请先打开书页".into()); }
     let question = req["question"].as_str().unwrap_or("").trim();
+    if req["op"]=="combine" {
+        let pair=inputs(pages.as_array().unwrap(),req)?;
+        let material:Vec<_>=pair.iter().enumerate().map(|(i,p)|json!({
+            "number":i+1,"title":p["title"],"text":body(p),"source":p["origin"]["url"]
+        })).collect();
+        return Ok(chat(req,"combine",json!({"direction":question,"articles":material})));
+    }
     if req["op"]=="commentMerge" {
         if p["comments"].as_array().is_none_or(Vec::is_empty) { return Err("没有采纳的评论".into()); }
         return Ok(chat(req,"commentMerge",json!({"title":p["title"],"context":body(p).chars().take(1200).collect::<String>(),
