@@ -118,9 +118,8 @@ class CommentDesk(private val host: Activity, private val scope:CoroutineScope, 
 
     fun show() {
         val form=LinearLayout(host).apply { orientation=LinearLayout.VERTICAL; setPadding(44,20,44,20) }
-        fun text(value:String) = TextView(host).apply {
+        fun text(value:String) = ReadingText(host).apply {
             text=value; textSize=16f; setTextColor(Color.rgb(55,46,38)); setPadding(0,14,0,14)
-            setTextIsSelectable(true)
             form.addView(this)
         }
         fun entry(index:Int,title:String,body:String) {

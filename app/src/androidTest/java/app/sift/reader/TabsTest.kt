@@ -15,24 +15,45 @@ import org.junit.Test
 class TabsTest {
     @Test fun selectionKeepsSiftActions() {
         ActivityScenario.launch(ReaderActivity::class.java).use { scenario ->
+            lateinit var text: ReadingText
+            lateinit var dialog: android.app.Dialog
             scenario.onActivity { activity ->
-                val text = TextView(activity).apply {
-                    setTextIsSelectable(true)
+                text = ReadingText(activity).apply {
                     setText("第一句。选择📚正文。\n\n下一段。",TextView.BufferType.SPANNABLE)
+                    textSize=20f
+                    research = { _,_ -> }
+                    adopt = { _,_ -> }
                 }
-                val callback = activity.selectionMenu(text,true)
-                val mode = checkNotNull(activity.startActionMode(callback,android.view.ActionMode.TYPE_FLOATING))
-                val menu = mode.menu
-                menu.add("外部应用").intent = Intent(Intent.ACTION_PROCESS_TEXT)
-                callback.onPrepareActionMode(mode,menu)
-                check((0 until menu.size()).map { menu.getItem(it).title.toString() } ==
-                    listOf("深搜","采纳选中","复制","全选"))
+                dialog=android.app.Dialog(activity)
+                dialog.setContentView(text)
+                dialog.show()
+            }
+            val instrumentation=InstrumentationRegistry.getInstrumentation()
+            instrumentation.waitForIdleSync()
+            fun send(action:Int) {
+                val t=android.os.SystemClock.uptimeMillis()
+                val event=android.view.MotionEvent.obtain(t,t,action,
+                    text.layout.getPrimaryHorizontal(4)+2f,
+                    text.totalPaddingTop+text.layout.getLineTop(text.layout.getLineForOffset(4))+4f,0)
+                text.dispatchTouchEvent(event)
+                event.recycle()
+            }
+            scenario.onActivity {
+                check(!text.isTextSelectable && !text.isLongClickable)
+                check(text.tools==listOf("深搜","采纳选中","复制","全选"))
+                send(android.view.MotionEvent.ACTION_DOWN)
+            }
+            Thread.sleep(android.view.ViewConfiguration.getLongPressTimeout().toLong()+250)
+            scenario.onActivity {
+                send(android.view.MotionEvent.ACTION_UP)
+                check(text.selectedRange!=null && !text.hasSelection())
+                check(text.clearRange())
                 val doc = text.text.toString()
                 val (a,b) = expandRange(doc,4 to 6,false)
                 check(doc.substring(a,b)=="选择📚正文。")
                 val (c,d) = expandRange(doc,4 to 6,true)
                 check(doc.substring(c,d)=="第一句。选择📚正文。")
-                mode.finish()
+                dialog.dismiss()
             }
         }
     }

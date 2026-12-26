@@ -38,6 +38,7 @@ class ReaderActivity : Activity() {
     private val version get() = preview ?: page.getJSONArray("versions").getJSONObject(page.getInt("head"))
     private var original = false
     private var scroll: ScrollView? = null
+    private var activeText: ReadingText? = null
     private enum class Tab(val title: String, val icon: Int) {
         HOME("主页",R.drawable.home), LIBRARY("书库",R.drawable.library),
         SETTINGS("设置",R.drawable.settings), SEARCH("搜索",R.drawable.search)
@@ -93,7 +94,7 @@ class ReaderActivity : Activity() {
         outState.putString("query",query)
         super.onSaveInstanceState(outState)
     }
-    override fun onPause() { savePosition(); super.onPause() }
+    override fun onPause() { activeText?.clearRange(); savePosition(); super.onPause() }
     override fun onDestroy() { scope.cancel(); super.onDestroy() }
 
     private val manager by lazy { WorkManager.getInstance(this) }
@@ -343,6 +344,7 @@ class ReaderActivity : Activity() {
 
     @Deprecated("Legacy activity navigation")
     override fun onBackPressed() {
+        if (activeText?.clearRange()==true) return
         if (busy) return
         when {
             !reading && tab == Tab.SEARCH -> switchTab(searchFrom)
@@ -357,6 +359,8 @@ class ReaderActivity : Activity() {
     private fun open(index: Int) { request("open",JSONObject().put("id",index)) }
 
     private fun render(highlight: Boolean = false) {
+        activeText?.clearRange()
+        activeText=null
         val root = stack()
         banner = action("") { taskMenu() }.apply {
             setBackgroundColor(Color.rgb(246,235,219))
@@ -471,12 +475,31 @@ class ReaderActivity : Activity() {
         val notes = ReadingNotes(if (original) page.getString("original") else version.getString("text"),
             children,resources.displayMetrics.density,source)
         val text = notes.display
-        val article = label(text,19).apply {
-            typeface = Typeface.SERIF
+        val article = ReadingText(this).apply {
+            setText(text,TextView.BufferType.SPANNABLE)
+            setTextColor(ink)
+            textSize=19f
+            includeFontPadding=false
+            typeface=Typeface.SERIF
             setLineSpacing(0f,1.64f)
-            setTextIsSelectable(true)
-            highlightColor = Color.rgb(240,211,180)
-            setTextClassifier(android.view.textclassifier.TextClassifier.NO_OP)
+            copyText = { a,b ->
+                val from=notes.sourceOffset(a)
+                val to=notes.sourceOffset(b)
+                if (from<to) notes.body.substring(from,to) else text.toString().substring(a,b)
+            }
+        }
+        activeText=article
+        fun withSelection(a:Int,b:Int,submit:(JSONObject)->Unit) {
+            val from=notes.sourceOffset(a)
+            val to=notes.sourceOffset(b)
+            if (from==to) message("点开说明后可以继续深搜")
+            else submit(JSONObject().put("start",from).put("end",to))
+        }
+        if (!original) {
+            article.research = { a,b -> withSelection(a,b,::ask) }
+            if (child) article.adopt = { a,b ->
+                withSelection(a,b) { range -> request(if (page.optBoolean("summary")) "setSummary" else "adopt",range) }
+            }
         }
         val imageData = page.optJSONObject("evidence")?.takeIf { it.has("figures") }
             ?: page.optJSONObject("origin")
@@ -500,7 +523,6 @@ class ReaderActivity : Activity() {
                 false
             }
             article.setOnClickListener {
-                if (article.hasSelection()) return@setOnClickListener
                 val image = picture
                 if (image != null) showPicture(this,image)
                 else tapped?.let { if (it<0 && source!=null) fusionDetail(source) else open(it) }
@@ -558,7 +580,6 @@ class ReaderActivity : Activity() {
             })
         }
         root.addView(foot)
-        article.customSelectionActionModeCallback = selectionMenu(article,child,notes)
         setContentView(root)
         imageData?.let { sourceInfo ->
             article.post { renderImages(article,sourceInfo,retry,notes) }
@@ -597,15 +618,15 @@ class ReaderActivity : Activity() {
             .setNegativeButton("关闭",null).show()
     }
 
-    private fun renderImages(view: TextView, origin: JSONObject, retry: TextView, notes:ReadingNotes) {
+    internal fun renderImages(view: TextView, origin: JSONObject, retry: TextView, notes:ReadingNotes,
+                              loader:coil.ImageLoader = if (origin.has("figures")) WebSource.pictureLoader(this) else imageLoader) {
         val figures = origin.optJSONArray("figures")
         val images = figures ?: origin.optJSONArray("images") ?: return
         val spans = view.text as? Spannable ?: return
         val width = view.width - view.totalPaddingLeft - view.totalPaddingRight
         if (width <= 0) return
         retry.visibility = View.GONE
-        retry.setOnClickListener { renderImages(view,origin,retry,notes) }
-        val loader = if (figures!=null) WebSource.pictureLoader(this) else imageLoader
+        retry.setOnClickListener { renderImages(view,origin,retry,notes,loader) }
         scope.launch {
             for (i in 0 until images.length()) {
                 if (!view.isAttachedToWindow) break
@@ -638,51 +659,6 @@ class ReaderActivity : Activity() {
                 }
                 if (!success) retry.visibility = View.VISIBLE
             }
-        }
-    }
-
-    internal fun selectionMenu(view: TextView, child: Boolean, notes:ReadingNotes? = null) = object : ActionMode.Callback {
-        private fun actions(menu: Menu) {
-            menu.clear()
-            if (!original) {
-                menu.add(0,101,0,"深搜").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-                if (child) menu.add(0,102,1,"采纳选中")
-            }
-            menu.add(0,103,2,"复制")
-            menu.add(0,104,3,"全选")
-        }
-        override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-            actions(menu)
-            return true
-        }
-        override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean {
-            if ((0 until menu.size()).map { menu.getItem(it).itemId } ==
-                (if (original) listOf(103,104) else if (child) listOf(101,102,103,104) else listOf(101,103,104))) return false
-            actions(menu)
-            return true
-        }
-        override fun onDestroyActionMode(mode: ActionMode) {}
-        override fun onActionItemClicked(mode: ActionMode,item:MenuItem): Boolean {
-            if (item.itemId == 104) return view.onTextContextMenuItem(android.R.id.selectAll)
-            val a = minOf(view.selectionStart,view.selectionEnd)
-            val b = maxOf(view.selectionStart,view.selectionEnd)
-            if (a < 0 || a >= b) return false
-            val from = notes?.sourceOffset(a) ?: a
-            val to = notes?.sourceOffset(b) ?: b
-            if (from==to && item.itemId!=103) {
-                message("点开说明后可以继续深搜")
-                return true
-            }
-            val range = JSONObject().put("start",from).put("end",to)
-            mode.finish()
-            when (item.itemId) {
-                101 -> ask(range)
-                102 -> request(if (page.optBoolean("summary")) "setSummary" else "adopt",range)
-                103 -> getSystemService(android.content.ClipboardManager::class.java)
-                    .setPrimaryClip(android.content.ClipData.newPlainText("Sift",if (notes!=null && from<to) notes.body.substring(from,to) else view.text.toString().substring(a,b)))
-                else -> return false
-            }
-            return true
         }
     }
 
@@ -975,6 +951,20 @@ class ReaderActivity : Activity() {
         val list = stack().apply { setPadding(dp(22),dp(10),dp(22),dp(16)) }
         val dialog = AlertDialog.Builder(this).setTitle("原始来源")
             .setView(ScrollView(this).apply { addView(list) }).setPositiveButton("关闭",null).create()
+        notes.optJSONArray("figures")?.let { figures ->
+            for (n in 0 until figures.length()) {
+                val figure = figures.getJSONObject(n)
+                val source = Uri.parse(figure.getString("url"))
+                val caption = figure.optString("alt").ifBlank {
+                    figure.optString("title").ifBlank { source.host.orEmpty() }
+                }
+                list.addView(action("配图 ${n+1} · $caption  ↗") {
+                    dialog.dismiss()
+                    readSource(figure)
+                })
+            }
+            list.addView(rule(),-1,1)
+        }
         for (i in 0 until refs.length()) {
             val entry = refs.getJSONObject(i)
             val uri = Uri.parse(entry.getString("url"))
