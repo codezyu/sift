@@ -81,11 +81,98 @@ class RecommendationTest {
         check(result.single().summary.startsWith("同样的写入规模下"))
     }
 
-    @Test fun unsupportedClaimsNeverFallBackToSearchSnippets()=runBlocking {
-        val response=searchResult("""[{"url":"https://example.org/test","summary":"性能翻倍","evidence":"吞吐量由每秒一百提高到两百"}]""")
-        val items=topicItems(response)
-        check(items.size==1)
-        check(readableTopics(items) { JSONObject().put("text","本站今日正式发布新版，敬请期待。") }.isEmpty())
+    @Test fun unmatchedEvidenceDemotesButKeepsActualBody()=runBlocking {
+        val reply=searchResult("""[
+            {"url":"https://example.org/test","grade":"S","summary":"性能翻倍","evidence":"吞吐量由每秒一百提高到两百"},
+            {"url":"https://example.org/copy","grade":"A","summary":"实测观察了不同负载","evidence":"在不同负载下实测"},
+            {"url":"https://example.org/brief","grade":"B","summary":"新的实验结果"}
+        ]""")
+        val body="在不同负载下实测，结果受缓存策略影响。"
+        val result=readableTopics(topicItems(reply)) { JSONObject().put("text",body) }
+        check(result.map { it.grade }==listOf(TopicGrade.A,TopicGrade.S,TopicGrade.B))
+        check(result[0].summary.isNotBlank())
+        for (entry in result.drop(1)) {
+            check(entry.summary.isEmpty() && entry.description==body)
+            check(FeedEntry.decode(entry.json()).description==body)
+        }
+    }
+
+    @Test fun lowQualityIsDroppedBeforeLoadingAndGoodArticlesSurviveMissingQuotes()=runBlocking {
+        val reply=searchResult("""[
+            {"url":"https://example.org/brief","grade":"c","summary":"快讯","evidence":"有摘录也不推荐"},
+            {"url":"https://example.org/copy","grade":"B","summary":"具体新事实","evidence":"报道中新披露的统计结果"},
+            {"url":"https://example.org/test","grade":"S","summary":"存储引擎实测","evidence":"存储引擎实测"}
+        ]""")
+        val picks=topicItems(reply)
+        check(picks.map { it.entry.grade }==listOf(TopicGrade.S,TopicGrade.B))
+        val items=readableTopics(picks) { JSONObject().put("text","报道中新披露的统计结果以及相应对照。") }
+        check(items.first().grade==TopicGrade.S && items.first().summary.isEmpty())
+        check(items.last().grade==TopicGrade.B && items.last().summary.isNotEmpty())
+        check(readableTopics(picks) { throw ReaderError("无法读取") }.isEmpty())
+    }
+
+    private fun topic(id:Int,grade:TopicGrade)=FeedEntry(
+        web=JSONObject().put("title","文章$id").put("url","https://example.org/$id"),
+        grade=grade,summary="摘要$id")
+
+    @Test fun newsOnlyFillsRemainingSlotsAfterMixing() {
+        val zh=List(6) { FeedEntry(zhihu=card(it.toString())) }
+        val news=topic(1,TopicGrade.B)
+        val web=listOf(news,topic(2,TopicGrade.C),topic(3,TopicGrade.A),topic(4,TopicGrade.S))
+        val mixed=mixedFeed(zh,web,false)
+        check(mixed.size==9 && mixed.last()==news)
+        check(mixed.take(FEED_BATCH).none { it.grade==TopicGrade.B })
+        check(mixedFeed(zh.take(5),web,false).take(FEED_BATCH).last()==news)
+        check(mixedFeed(emptyList(),listOf(news),false).single()==news)
+    }
+
+    @Test fun priorityIsAppliedAcrossBatchesBeforeLimitAndSurvivesRestart() {
+        val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+        val name="rank-"+java.util.UUID.randomUUID()+".db"
+        val best=topic(100,TopicGrade.S)
+        val regular=topic(101,TopicGrade.A)
+        val missing=topic(102,TopicGrade.S).copy(summary="")
+        try {
+            FeedQueue(ctx,name).use { queue ->
+                queue.append(TOPICS,1,List(12) { topic(it,TopicGrade.B) })
+                check(queue.needsTopicRefill(1,emptySet(),1))
+                queue.append(TOPICS,1,listOf(regular,missing,topic(103,TopicGrade.C)))
+                queue.append(TOPICS,1,listOf(best))
+            }
+            FeedQueue(ctx,name).use { queue ->
+                val entries=queue.pending(TOPICS,1,emptySet(),false)
+                check(entries.take(3).map { it.key }==listOf(best.key,regular.key,missing.key))
+                check(entries.drop(3).all { it.grade==TopicGrade.B })
+                check(!queue.known(TOPICS,1,topic(103,TopicGrade.C).key))
+                check(!queue.needsTopicRefill(1,emptySet(),3))
+                check(queue.needsTopicRefill(1,setOf(regular.key),3))
+                queue.consume(listOf(best.key))
+                check(queue.needsTopicRefill(1,emptySet(),3))
+                check(queue.pending(TOPICS,1,emptySet(),false).first().key==regular.key)
+            }
+        } finally { ctx.deleteDatabase(name) }
+    }
+
+    @Test fun previousQueueKeepsExistingRecommendationsAndHistory() {
+        val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+        val name="upgrade-"+java.util.UUID.randomUUID()+".db"
+        val item=topic(10,TopicGrade.A)
+        try {
+            ctx.openOrCreateDatabase(name,0,null).use { db ->
+                db.execSQL("CREATE TABLE pending(seq INTEGER PRIMARY KEY,source TEXT,rev INTEGER,k TEXT,payload TEXT,ad INTEGER,UNIQUE(source,rev,k))")
+                db.execSQL("CREATE TABLE shown(k TEXT PRIMARY KEY)")
+                db.execSQL("INSERT INTO shown VALUES('seen')")
+                val old=item.json().apply { remove("grade") }
+                db.execSQL("INSERT INTO pending(source,rev,k,payload,ad) VALUES(?,?,?,?,0)",arrayOf(TOPICS,5,item.key,old.toString()))
+                db.version=3
+            }
+            FeedQueue(ctx,name).use { queue ->
+                queue.append(TOPICS,5,listOf(topic(11,TopicGrade.S)))
+                val result=queue.pending(TOPICS,5,emptySet(),false)
+                check(result.map { it.grade }==listOf(TopicGrade.S,TopicGrade.A))
+                check(result.last().key==item.key && queue.known(TOPICS,5,"seen"))
+            }
+        } finally { ctx.deleteDatabase(name) }
     }
 
     @Test fun userTasksRunBeforeWaitingRefreshes() = runBlocking {

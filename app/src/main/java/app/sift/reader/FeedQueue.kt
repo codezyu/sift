@@ -43,7 +43,7 @@ internal fun cardVisible(view:View):Boolean {
     return view.getGlobalVisibleRect(rect) && !rect.isEmpty
 }
 
-internal class FeedQueue(context:Context,name:String?):SQLiteOpenHelper(context,name,null,3) {
+internal class FeedQueue(context:Context,name:String?):SQLiteOpenHelper(context,name,null,4) {
     companion object {
         @Volatile private var instance:FeedQueue?=null
         fun get(context:Context):FeedQueue = instance ?: synchronized(this) {
@@ -56,14 +56,23 @@ internal class FeedQueue(context:Context,name:String?):SQLiteOpenHelper(context,
     private val writer = CoroutineScope(SupervisorJob()+Dispatchers.IO)
 
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE pending(seq INTEGER PRIMARY KEY,source TEXT,rev INTEGER,k TEXT,payload TEXT,ad INTEGER,UNIQUE(source,rev,k))")
+        db.execSQL("CREATE TABLE pending(seq INTEGER PRIMARY KEY,source TEXT,rev INTEGER,k TEXT,payload TEXT,ad INTEGER,priority INTEGER NOT NULL DEFAULT 1,UNIQUE(source,rev,k))")
         db.execSQL("CREATE TABLE shown(k TEXT PRIMARY KEY)")
         db.execSQL("CREATE INDEX pending_key ON pending(k)")
+        createPriorityIndex(db)
+    }
+    private fun createPriorityIndex(db:SQLiteDatabase) {
+        db.execSQL("CREATE INDEX pending_order ON pending(source,rev,ad,priority,seq)")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         // Older topic batches also included search hits the model did not select.
         // Invalidate only the pending web cache. Keep impressions and all Zhihu rows.
         if (oldVersion<3 && newVersion>=3) db.delete("pending","source IN (?,?)",arrayOf(TOPICS,"topicLinks"))
+        if (oldVersion<4 && newVersion>=4) {
+            // v3 already verified these articles. Preserve them as standard recommendations.
+            db.execSQL("ALTER TABLE pending ADD COLUMN priority INTEGER NOT NULL DEFAULT 1")
+            createPriorityIndex(db)
+        }
     }
 
     private fun write(block:(SQLiteDatabase)->Unit) {
@@ -82,16 +91,16 @@ internal class FeedQueue(context:Context,name:String?):SQLiteOpenHelper(context,
     fun append(source:String,rev:Int,items:List<FeedEntry>) = write { db ->
         for (item in items) {
             val k=feedIdentity(item.key)
-            if (k in consuming) continue
-            db.execSQL("INSERT OR IGNORE INTO pending(source,rev,k,payload,ad) SELECT ?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM shown WHERE k=?)",
-                arrayOf(source,rev,k,item.json().toString(),if (item.ad) 1 else 0,k))
+            if (k in consuming || (source==TOPICS && item.grade==TopicGrade.C)) continue
+            db.execSQL("INSERT OR IGNORE INTO pending(source,rev,k,payload,ad,priority) SELECT ?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM shown WHERE k=?)",
+                arrayOf(source,rev,k,item.json().toString(),if (item.ad) 1 else 0,item.priority,k))
         }
     }
 
     fun pending(source:String,rev:Int,exclude:Set<String>,hideAds:Boolean):List<FeedEntry> {
         val result=mutableListOf<FeedEntry>()
         readableDatabase.rawQuery(
-            "SELECT k,payload FROM pending WHERE source=? AND rev=? AND ad<=? ORDER BY ad,seq",
+            "SELECT k,payload FROM pending WHERE source=? AND rev=? AND ad<=? ORDER BY ad,priority,seq",
             arrayOf(source,rev.toString(),if (hideAds) "0" else "1")).use { cursor ->
             while (result.size<FEED_BATCH && cursor.moveToNext()) {
                 val k=cursor.getString(0)
@@ -99,6 +108,20 @@ internal class FeedQueue(context:Context,name:String?):SQLiteOpenHelper(context,
             }
         }
         return result
+    }
+
+    // Count only reserve-quality links outside this batch. Don't load cached article bodies.
+    fun needsTopicRefill(rev:Int,exclude:Set<String>,target:Int):Boolean {
+        readableDatabase.rawQuery(
+            "SELECT k FROM pending WHERE source=? AND rev=? AND ad=0 AND priority<4",
+            arrayOf(TOPICS,rev.toString())).use { cursor ->
+            var count=0
+            while (cursor.moveToNext()) {
+                val key=cursor.getString(0)
+                if (key !in consuming && key !in exclude && ++count>=target) return false
+            }
+        }
+        return true
     }
 
     fun consume(keys:Collection<String>) = write { db ->

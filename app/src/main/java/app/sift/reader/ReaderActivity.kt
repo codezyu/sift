@@ -1353,12 +1353,13 @@ class ReaderActivity : Activity() {
         feedRead = scope.launch {
             val prefs=recommendations.prefs
             val snapshot=pages
-            val pending=withContext(Dispatchers.IO) {
+            val batch=withContext(Dispatchers.IO) {
                 val excluded=(0 until snapshot.length()).mapNotNull { snapshot.getJSONObject(it).optJSONObject("origin")?.optString("key") }.toSet()
                 val read=history.list().map { it.optString("key") }.toSet()
-                recommendations.batch(excluded+read)
+                recommendations.batch(excluded+read,refill)
             }
             if (panel!==feed.container) return@launch
+            val pending=batch.entries
             // Keep the current screen stable while other sources finish. On the
             // next visit only rows which have never entered the viewport remain.
             val enabled=sources.filter { recommendations.enabled(it) }
@@ -1374,9 +1375,8 @@ class ReaderActivity : Activity() {
                 else -> ""
             }
             paintCards(feed)
-            if (refill && pending.size<FEED_BATCH) {
-                for (source in enabled) recommendations.enqueue(source,true)
-            }
+            if (refill && pending.size<FEED_BATCH && ZHIHU in enabled) recommendations.enqueue(ZHIHU,true)
+            if (batch.refillTopics) recommendations.enqueue(TOPICS,true)
         }
     }
     private fun refreshRecommendations(force:Boolean) {
@@ -1467,7 +1467,12 @@ class ReaderActivity : Activity() {
             if (item.ad && z!=null) card.addView(label("广告软文 · AI 判断",13,clay))
             card.addView(label(item.title,19).apply { typeface = Typeface.DEFAULT_BOLD })
             val middle = stack(true).apply { setPadding(0,dp(10),0,dp(12)) }
-            middle.addView(label((if (item.summary.isNotEmpty()) "AI 摘要 · " else "")+item.description,15,muted).apply {
+            val prefix=when {
+                item.summary.isNotEmpty() -> "AI 摘要 · "
+                z==null && item.article!=null -> "原文摘录 · "
+                else -> ""
+            }
+            middle.addView(label(prefix+item.description,15,muted).apply {
                 maxLines = 3
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 setLineSpacing(0f,1.25f)

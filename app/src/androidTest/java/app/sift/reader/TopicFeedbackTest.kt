@@ -48,6 +48,7 @@ class TopicFeedbackTest {
         val instructions=messages.getJSONObject(0).getString("content")
         check(instructions.startsWith("优先有实验数据的技术文章"))
         check("深度优先" in instructions && "独家材料" in instructions && "evidence" in instructions)
+        check("不设发表时间下限" in instructions && "grade" in instructions && "候补" in instructions)
         check(messages.getJSONObject(1).getString("content").endsWith(topics))
         check("内容太浅" !in search.toString())
         store.undo()

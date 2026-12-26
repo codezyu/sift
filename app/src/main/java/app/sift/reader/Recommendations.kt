@@ -14,15 +14,32 @@ import java.util.UUID
 const val ZHIHU = "feedZhihu"
 const val TOPICS = "feedTopics"
 
+enum class TopicGrade { S, A, B, C }
+
 data class FeedEntry(val zhihu:ZhihuCard?=null,val web:JSONObject?=null,
-                     val article:JSONObject?=null,val summary:String="",val ad:Boolean=false) {
+                     val article:JSONObject?=null,val summary:String="",val ad:Boolean=false,
+                     val grade:TopicGrade=TopicGrade.A) {
     var rating:String?=null
     val title get() = zhihu?.title ?: web!!.getString("title")
     val url get() = zhihu?.canonical ?: web!!.getString("url")
     val key get() = zhihu?.key ?: "web:$url"
-    val description get() = summary.ifBlank { zhihu?.excerpt ?: web?.optString("snippet").orEmpty() }
+    val description get() = summary.ifBlank {
+        zhihu?.excerpt ?: article?.optString("text")?.take(180)?.replace('\n',' ') ?: web?.optString("snippet").orEmpty()
+    }
+    // A missing quote never promotes a news item over a long read.
+    val priority:Int get() {
+        if (zhihu!=null) return 1
+        val matched=summary.isNotBlank()
+        return when (grade) {
+            TopicGrade.S -> if (matched) 0 else 2
+            TopicGrade.A -> if (matched) 1 else 3
+            TopicGrade.B -> if (matched) 4 else 5
+            TopicGrade.C -> 6
+        }
+    }
     fun json():JSONObject {
         val out=JSONObject().put("web",web).put("article",article).put("abstract",summary).put("ad",ad)
+        if (web!=null) out.put("grade",grade.name)
         zhihu?.let { z ->
             out.put("z",JSONObject().put("type",z.type).put("id",z.id).put("title",z.title)
                 .put("author",z.author).put("excerpt",z.excerpt).put("thumbnail",z.thumbnail)
@@ -36,17 +53,21 @@ data class FeedEntry(val zhihu:ZhihuCard?=null,val web:JSONObject?=null,
                 ZhihuCard(it.getString("type"),it.getString("id"),it.getString("title"),it.getString("author"),
                     it.getString("excerpt"),it.optString("thumbnail").ifBlank { null },it.getString("question"),it.getInt("votes"))
             }
-            return FeedEntry(z,o.optJSONObject("web"),o.optJSONObject("article"),o.optString("abstract"),o.optBoolean("ad"))
+            val grade=TopicGrade.entries.firstOrNull { it.name==o.optString("grade") } ?: TopicGrade.A
+            return FeedEntry(z,o.optJSONObject("web"),o.optJSONObject("article"),o.optString("abstract"),o.optBoolean("ad"),grade)
         }
     }
 }
 
 fun mixedFeed(zhihu:List<FeedEntry>,web:List<FeedEntry>,hide:Boolean):List<FeedEntry> {
+    val (primary,backup)=web.filterNot { it.grade==TopicGrade.C }.sortedBy { it.priority }
+        .partition { it.grade!=TopicGrade.B }
     val merged=mutableListOf<FeedEntry>()
-    for (i in 0 until maxOf(zhihu.size,web.size)) {
+    for (i in 0 until maxOf(zhihu.size,primary.size)) {
         zhihu.getOrNull(i)?.let { merged.add(it) }
-        web.getOrNull(i)?.let { merged.add(it) }
+        primary.getOrNull(i)?.let { merged.add(it) }
     }
+    merged.addAll(backup)
     return merged.filterNot { hide && it.ad && it.zhihu!=null }.sortedBy { it.zhihu!=null && it.ad }
         .distinctBy { feedIdentity(it.key) }
 }
@@ -80,13 +101,21 @@ internal fun topicItems(reply:JSONObject):List<TopicPick> {
     return jsonResults(reply.optString("content")).mapNotNull { selected ->
         val url=(selected.opt("url") as? String)?.trim() ?: return@mapNotNull null
         val source=sources[feedIdentity("web:$url")] ?: return@mapNotNull null
-        val summary=(selected.opt("summary") as? String)?.trim().orEmpty()
-        val evidence=(selected.opt("evidence") as? String)?.searchable().orEmpty()
         val title=source.getString("title").searchable()
-        val takeaway=summary.searchable()
-        if (takeaway.isEmpty() || takeaway.equals(title,true) || evidence.isEmpty() || title.contains(evidence,true)) return@mapNotNull null
-        TopicPick(FeedEntry(web=source,summary=summary),evidence)
-    }.distinctBy { feedIdentity(it.entry.key) }.take(15)
+        val summary=(selected.opt("summary") as? String)?.trim().orEmpty()
+            .takeUnless { it.searchable().let { text -> text.isEmpty() || text.equals(title,true) } }.orEmpty()
+        val grade=when (selected.optString("grade").trim().uppercase()) {
+            "S" -> TopicGrade.S
+            "A" -> TopicGrade.A
+            "B" -> TopicGrade.B
+            "C" -> return@mapNotNull null
+            // Accept the previous structured response only as a fallback, never raw search hits.
+            else -> if (summary.isNotEmpty()) TopicGrade.B else return@mapNotNull null
+        }
+        val evidence=(selected.opt("evidence") as? String)?.searchable().orEmpty()
+            .takeUnless { title.contains(it,true) }.orEmpty()
+        TopicPick(FeedEntry(web=source,summary=summary,grade=grade),evidence)
+    }.sortedBy { it.entry.grade }.distinctBy { feedIdentity(it.entry.key) }.take(2*FEED_BATCH)
 }
 
 internal suspend fun readableTopics(items:List<TopicPick>,load:suspend (JSONObject)->JSONObject):List<FeedEntry> =
@@ -98,12 +127,14 @@ internal suspend fun readableTopics(items:List<TopicPick>,load:suspend (JSONObje
                     val article=load(link)
                     val body=article.getString("text")
                     // Ignore punctuation and wrapping differences between the index and the live page.
-                    if (!body.contains(pick.evidence) && !body.searchable().contains(pick.evidence,ignoreCase=true)) return@async null
-                    pick.entry.copy(article=article)
+                    if (body.isBlank()) return@async null
+                    val verified=pick.evidence.isNotBlank() && (body.contains(pick.evidence) ||
+                        body.searchable().contains(pick.evidence,ignoreCase=true))
+                    pick.entry.copy(article=article,summary=if (verified) pick.entry.summary else "")
                 } catch (e:CancellationException) { throw e }
                 catch (_:Exception) { null }
             }
-        }.awaitAll().filterNotNull()
+        }.awaitAll().filterNotNull().sortedBy { it.priority }
     }
 
 fun rankZhihu(cards:List<FeedEntry>, raw:String):List<FeedEntry> {
@@ -119,6 +150,8 @@ internal suspend fun readableCard(card: ZhihuCard, load:suspend (String)->JSONOb
     val detail = card.supplied ?: load(card.detail)
     return FeedEntry(zhihu=card,article=ZhihuFeed.article(card,detail))
 }
+
+internal data class RecommendationBatch(val entries:List<FeedEntry>,val refillTopics:Boolean)
 
 class Recommendations(private val context:Context) {
     val prefs=context.getSharedPreferences("recommendations",Context.MODE_PRIVATE)
@@ -158,12 +191,18 @@ class Recommendations(private val context:Context) {
             .setInitialDelay(12,TimeUnit.HOURS).build()
         work.enqueueUniquePeriodicWork("feed-daily",ExistingPeriodicWorkPolicy.KEEP,tick)
     }
-    fun batch(excluded:Set<String>):List<FeedEntry> {
+    internal fun batch(excluded:Set<String>,refill:Boolean):RecommendationBatch {
         val hide=prefs.getInt("ads",1)==2
         val keys=excluded.mapTo(mutableSetOf(),::feedIdentity)
         fun read(source:String)=if (!enabled(source)) emptyList() else
             queue.pending(source,revision(source),keys,hide && source==ZHIHU)
-        return mixedFeed(read(ZHIHU),read(TOPICS),hide).take(FEED_BATCH)
+        val entries=mixedFeed(read(ZHIHU),read(TOPICS),hide).take(FEED_BATCH)
+        // Replenish only on an explicit batch change, never in the worker completion callback.
+        val low=if (refill && enabled(TOPICS)) {
+            entries.mapTo(keys) { feedIdentity(it.key) }
+            queue.needsTopicRefill(revision(TOPICS),keys,if (enabled(ZHIHU)) FEED_BATCH/2 else FEED_BATCH)
+        } else false
+        return RecommendationBatch(entries,low)
     }
     fun store(source:String,rev:Int,entries:List<FeedEntry>,note:String,login:Boolean=false) {
         if (rev!=revision(source) || !enabled(source)) return
@@ -198,14 +237,19 @@ internal fun feedPayload(role:Role,system:String,content:String):JSONObject {
 internal fun topicPayload(prompt:String,topics:String):JSONObject {
     // The selection contract applies to saved and feedback-optimized prompts too.
     val selection="""
-        最终选文以深度优先，日期只是检索参考。即使之前的偏好强调当天，也应纳入仍然有效的经典文章。围绕原理、实证、争议和实践问题检索，看到热点请追溯其论文、原始报告、技术文档或深度调查。
-        淘汰只说「发生了什么」的简讯、通稿、预告、转载和拼盘。新闻只有提供独家材料、因果分析或可检验的数据比较才入选。
-        同一事件只留信息最丰富的原文，除非另一篇有独立证据或不同论证。不要用字数、数字数量或媒体名代替质量判断。
-        只选有可读 HTML 正文且能说明具体收获的来源。宁缺毋滥，没有合适的返回 []。
-        仅输出 JSON 数组，按阅读价值从高到低排列。每项包含以下三个字符串字段：
+        最终选文以深度优先。检索同时覆盖近期进展、过去数年的实践复盘和更早但仍有效的经典原文。日期仅作参考，不设发表时间下限。热点追溯到论文、报告、技术文档或调查原文。
+        按读者能获得的新知识给来源分级，不按篇幅、媒体名或发布时间打分：
+        S 原始研究、深度分析、可复用的实践复盘，有方法、证据或失败经验。
+        A 解释原理的科普、专业解读、可操作的优质教程。
+        B 提供独家材料、确切新事实、数据或影响分析的新闻，作为候补。
+        C 无实质信息的快讯、通稿、重复转载、空泛评论，直接排除，不要为凑数选入。
+        重复报道同一事件优先留原始来源，保留有独立证据或不同论证的文章。只选有可读 HTML 正文的真实来源。
+        尽量为本批和下一批储备 S、A 级文章，有合格的 B 级报道可一并列在末尾。最多 ${2*FEED_BATCH} 篇；没有符合条件的返回 []。
+        仅输出 JSON 数组，同级按阅读价值排序，每项包含以下字段：
+        grade 取 S、A 或 B。
         url 原样复制检索来源的 HTTPS 地址。
         summary 用一句中文直接讲清具体结论和支撑它的方法、数据或实例。不要重复标题、泛泛评语或「本文介绍了」。
-        evidence 从该来源原文中原样摘取支撑结论的一小段连续文字，保留原文语言，约 12 至 30 字。不得用标题、站名或自拟转述。
+        evidence 从该来源原文中原样摘取支撑结论的一小段连续文字，保留原文语言，约 12 至 30 字。不得用标题、站名或自拟转述。没有可靠摘录时留空，仍可列出有价值的文章。
     """.trimIndent()
     return feedPayload(Role.TOPICS,prompt+"\n"+selection,"日期 "+LocalDate.now()+"，主题 "+topics)
 }
@@ -287,9 +331,9 @@ class FeedWorker(ctx:Context,params:WorkerParameters):CoroutineWorker(ctx,params
                     TaskCapacity.run(applicationContext,true) { WebSource.load(link) }
                 }
                 readable to when {
-                    candidates.isEmpty() -> "本批没有入选的深度文章"
+                    candidates.isEmpty() -> "本批没有入选的文章"
                     items.isEmpty() -> "主题暂无新来源"
-                    readable.isEmpty() -> "本批文章没有可读取且能核对摘要依据的正文"
+                    readable.isEmpty() -> "本批文章暂时无法读取原文"
                     else -> ""
                 }
             }
