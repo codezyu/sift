@@ -105,6 +105,7 @@ object ZhihuFeed {
             }
             fallback.remove()
         }
+        ArticleSource.media(body,false)
         val images = JSONArray()
         val alternatives = JSONArray()
         val sizes=JSONArray()

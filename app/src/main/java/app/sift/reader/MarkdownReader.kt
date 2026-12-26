@@ -57,12 +57,13 @@ internal class FormulaSpan(val tex:String,val display:Boolean,private val math:J
     }
 }
 
-internal class ReadingLink(val url:String,val label:String):UnderlineSpan()
+internal class ReadingLink(val url:String,val label:String,val kind:MediaKind?=null):UnderlineSpan()
 
 internal object MarkdownReader {
     private val parser=Parser.builder()
         .extensions(listOf(StrikethroughExtension.create()))
         .includeSourceSpans(IncludeSourceSpans.BLOCKS_AND_INLINES).build()
+    private val standalone=Regex("""(?m)^https://[^\s<>]+$""")
     private val heading=Regex("""^#{1,6}[ \t]+""")
     private val bullet=Regex("""^ *[-+*](?=[ \t])""")
     private val quote=Regex("""^ *> ?""")
@@ -113,6 +114,19 @@ internal object MarkdownReader {
                 child=child.previous
             }
         }
+    }
+
+    private fun media(text:SpannableString,start:Int,end:Int,url:String,label:String,kind:MediaKind) {
+        val title=when (kind) {
+            MediaKind.AUDIO -> "▶ 播放音频"
+            MediaKind.VIDEO -> "▶ 播放视频"
+            MediaKind.IMAGE -> "图片"
+        }
+        val caption=label.takeUnless { it==url || it.isBlank() || it==title.removePrefix("▶ ") }
+        val shown=title+(caption?.let { " · "+it.take(12) }.orEmpty())
+        text.setSpan(ReadingLink(url,caption ?: title,kind),start,end,FLAGS)
+        text.setSpan(ForegroundColorSpan(Color.rgb(158,66,43)),start,end,FLAGS)
+        text.setSpan(MarkdownMark(shown),start,end,FLAGS)
     }
 
     suspend fun render(raw:String,width:Int,size:Float,color:Int):SpannableString {
@@ -189,14 +203,27 @@ internal object MarkdownReader {
                 is Link,is Image -> {
                     val url=if (n is Link) n.destination else (n as Image).destination
                     if (Uri.parse(url).scheme !in listOf("http","https")) continue
-                    val left=n.firstChild?.sourceSpans?.firstOrNull()?.inputIndex ?: continue
-                    val right=n.lastChild?.sourceSpans?.lastOrNull()?.let { it.inputIndex+it.length } ?: continue
-                    hide(a,left)
-                    hide(right,b)
-                    decorate(ReadingLink(url,raw.substring(left,right)),left,right)
-                    decorate(ForegroundColorSpan(Color.rgb(158,66,43)),left,right)
+                    val left=n.firstChild?.sourceSpans?.firstOrNull()?.inputIndex
+                    val right=n.lastChild?.sourceSpans?.lastOrNull()?.let { it.inputIndex+it.length }
+                    val hint=if (n is Link) n.title else (n as Image).title
+                    val kind=mediaKind(url,n is Image,hint)
+                    if (kind!=null) {
+                        val label=if (left!=null && right!=null) raw.substring(left,right) else ""
+                        media(output,a,b,url,label,kind)
+                    } else if (left!=null && right!=null) {
+                        hide(a,left)
+                        hide(right,b)
+                        decorate(ReadingLink(url,raw.substring(left,right)),left,right)
+                        decorate(ForegroundColorSpan(Color.rgb(158,66,43)),left,right)
+                    }
                 }
             }
+        }
+        for (match in standalone.findAll(raw)) {
+            val start=match.range.first
+            if (codeMask[start] || formulas.any { start>=it.start && start<it.end }) continue
+            val kind=mediaKind(match.value) ?: continue
+            media(output,start,start+match.value.length,match.value,"",kind)
         }
         for (eq in formulas) {
             currentCoroutineContext().ensureActive()
@@ -216,7 +243,7 @@ internal object MarkdownReader {
 internal fun TextView.renderReadingMarkdown(scope:CoroutineScope,reader:ScrollView?=null,ready:()->Unit={}) {
     val original=text
     val raw=original.toString()
-    if (raw.none { it in "#*_`~>[-+!$\\<" }) {
+    if (!raw.contains("https://") && raw.none { it in "#*_`~>[-+!$\\<" }) {
         post { if (isAttachedToWindow) ready() }
         return
     }

@@ -62,6 +62,7 @@ class ReaderActivity : Activity() {
     private var questionDraft=""
     private var questionDialog:AlertDialog?=null
     private val keys by lazy { ApiKeys.shared(this) }
+    private val media=MediaPlayback(this)
     private val updateDialog=lazy { UpdateDialog(this,scope) }
     internal val updates by updateDialog
 
@@ -153,8 +154,9 @@ class ReaderActivity : Activity() {
         outState.putBoolean("searchBooks",searchBooks)
         super.onSaveInstanceState(outState)
     }
-    override fun onPause() { dictation.cancel(); savePosition(); super.onPause() }
+    override fun onPause() { media.pause(); dictation.cancel(); savePosition(); super.onPause() }
     override fun onDestroy() {
+        media.close()
         if (updateDialog.isInitialized()) updates.dialog?.dismiss()
         dictation.cancel()
         scope.cancel()
@@ -936,6 +938,8 @@ class ReaderActivity : Activity() {
         }
         val imageData = page.optJSONObject("evidence")?.takeIf { it.has("figures") }
             ?: page.optJSONObject("origin")
+        val imageRetry=action("图片加载失败 · 点此重试") {}
+        imageRetry.visibility=View.GONE
         run {
             var tapped: Int? = null
             var picture: ImageSpan? = null
@@ -949,7 +953,7 @@ class ReaderActivity : Activity() {
                     marked=spans?.getSpans(offset,offset,BackgroundColorSpan::class.java)
                         ?.any { it.backgroundColor==ReadingNotes.changeColor }==true
                     picture = article.pictureAt(event.x,event.y)
-                    link=spans?.getSpans(offset,offset,ReadingLink::class.java)?.firstOrNull()
+                    link=article.linkAt(event.x,event.y)
                 }
                 false
             }
@@ -957,7 +961,11 @@ class ReaderActivity : Activity() {
                 val image = picture
                 if (image != null) showPicture(this,image)
                 else if (link!=null) link?.let {
-                    readSource(JSONObject().put("url",it.url).put("title",it.label))
+                    when (it.kind) {
+                        MediaKind.AUDIO,MediaKind.VIDEO -> media.open(it)
+                        MediaKind.IMAGE -> renderImages(article,imageData ?: JSONObject(),imageRetry,notes)
+                        null -> readSource(JSONObject().put("url",it.url).put("title",it.label))
+                    }
                 }
                 else if (tapped!=null) tapped?.let { index ->
                     when {
@@ -971,11 +979,12 @@ class ReaderActivity : Activity() {
                 else controls(!toolsVisible)
             }
         }
-        if (imageData!=null && ((imageData.optJSONArray("images")?.length() ?: 0)>0 ||
-                (imageData.optJSONArray("figures")?.length() ?: 0)>0)) {
+        if (text.contains("https://") || text.contains("![") || (imageData!=null &&
+                ((imageData.optJSONArray("images")?.length() ?: 0)>0 ||
+                (imageData.optJSONArray("figures")?.length() ?: 0)>0))) {
             content.clipToPadding=false
             article.setArticleGutter(gutter,options.spacing)
-            imageData.optJSONArray("imageSizes")?.let { article.reserveImageSpace(notes,it) }
+            imageData?.optJSONArray("imageSizes")?.let { article.reserveImageSpace(notes,it) }
             content.addView(article,LinearLayout.LayoutParams(-1,-2).apply {
                 leftMargin=-gutter
                 rightMargin=-gutter
@@ -997,9 +1006,7 @@ class ReaderActivity : Activity() {
                 }
             }
         }
-        val retry = action("图片加载失败 · 点此重试") {}
-        retry.visibility = View.GONE
-        content.addView(retry)
+        content.addView(imageRetry)
         page.optJSONArray("references")?.let { refs ->
             content.addView(label("融合来源",15,clay))
             for (n in 0 until refs.length()) {
@@ -1085,7 +1092,7 @@ class ReaderActivity : Activity() {
         controls(toolsVisible)
         setContentView(root)
         article.renderReadingMarkdown(scope,reader) {
-            if (activeText===article && imageData!=null) renderImages(article,imageData,retry,notes)
+            if (activeText===article) renderImages(article,imageData ?: JSONObject(),imageRetry,notes)
         }
         val jump=jumpQuote
         jumpQuote=null
@@ -1161,8 +1168,10 @@ class ReaderActivity : Activity() {
     internal fun renderImages(view: ReadingText, origin: JSONObject, retry: TextView, notes:ReadingNotes,
                               loader:coil.ImageLoader = if (origin.has("figures")) WebSource.pictureLoader(this) else imageLoader) {
         val figures = origin.optJSONArray("figures")
-        val images = figures ?: origin.optJSONArray("images") ?: return
+        val images = figures ?: origin.optJSONArray("images") ?: org.json.JSONArray()
         val spans = view.text as? Spannable ?: return
+        val attachments=spans.getSpans(0,spans.length,ReadingLink::class.java).filter { it.kind==MediaKind.IMAGE }
+        if (images.length()==0 && attachments.isEmpty()) return
         val width=view.width
         val column=width-view.totalPaddingLeft-view.totalPaddingRight
         if (column<=0) return
@@ -1170,29 +1179,45 @@ class ReaderActivity : Activity() {
         retry.setOnClickListener { renderImages(view,origin,retry,notes,loader) }
         imageJob?.cancel()
         imageJob=scope.launch {
-            for (i in 0 until images.length()) {
+            for (i in 0 until images.length()+attachments.size) {
                 if (!view.isAttachedToWindow) break
-                val figure = figures?.getJSONObject(i)
-                val marker = (if (figure==null) "〔图 " else "〔配图 ")+(i+1)+"〕"
-                val offset = notes.body.indexOf(marker)
-                if (offset < 0) continue
-                val start = notes.displayOffset(offset)
-                val existing=spans.getSpans(start,start+marker.length,ImageSpan::class.java).firstOrNull()
+                val attachment=attachments.getOrNull(i-images.length())
+                val figure=if (attachment==null) figures?.getJSONObject(i) else null
+                val start:Int
+                val end:Int
+                val urls=mutableListOf<String>()
+                if (attachment!=null) {
+                    start=spans.getSpanStart(attachment)
+                    end=spans.getSpanEnd(attachment)
+                    urls.add(attachment.url)
+                } else {
+                    val marker=(if (figure==null) "〔图 " else "〔配图 ")+(i+1)+"〕"
+                    val offset=notes.body.indexOf(marker)
+                    if (offset<0) continue
+                    start=notes.displayOffset(offset)
+                    end=start+marker.length
+                    urls.add(figure?.getString("image") ?: images.optString(i))
+                    val extras=origin.optJSONArray("alternatives")?.optJSONArray(i)
+                    if (extras!=null) for (n in 0 until extras.length()) urls.add(extras.optString(n))
+                }
+                val existing=spans.getSpans(start,end,ImageSpan::class.java).firstOrNull()
                 if (existing!=null && existing !is WaitingPicture) continue
-                val urls = mutableListOf(figure?.getString("image") ?: images.optString(i))
-                val extras = origin.optJSONArray("alternatives")?.optJSONArray(i)
-                if (extras != null) for (n in 0 until extras.length()) urls.add(extras.optString(n))
-                var success = false
-                val allowed = if (figure==null) urls.mapNotNull(ZhihuFeed::image) else urls.mapNotNull(WebSource::imageUrl)
+                var success=false
+                val zhihuImage=figure==null && attachment==null
+                val allowed=if (zhihuImage) urls.mapNotNull(ZhihuFeed::image) else urls.mapNotNull(WebSource::imageUrl)
+                val imageSource=if (attachment!=null && loader===imageLoader) WebSource.pictureLoader(this@ReaderActivity) else loader
                 for (url in allowed.distinct()) {
                     val request = ImageRequest.Builder(this@ReaderActivity).data(url)
-                        .apply { if (figure==null) addHeader("Referer",ZhihuSite.HOME) }
+                        .apply { if (zhihuImage) addHeader("Referer",ZhihuSite.HOME) }
                         .size(width,1600).build()
-                    val result = loader.execute(request) as? SuccessResult ?: continue
+                    val result = imageSource.execute(request) as? SuccessResult ?: continue
                     if (!view.isAttachedToWindow) return@launch
                     val drawable = result.drawable.mutate()
-                    val span=if (figure==null) ArticlePicture(drawable,url,width,column)
-                        else ResearchPicture(drawable,url,figure.getString("url"),width,column)
+                    val span=when {
+                        figure!=null -> ResearchPicture(drawable,url,figure.getString("url"),width,column)
+                        attachment!=null -> WebPicture(drawable,url,width,column)
+                        else -> ArticlePicture(drawable,url,width,column)
+                    }
                     val reader=scroll
                     val layout=view.layout
                     val track=reader!=null && view===activeText && layout!=null && reader.scrollY>view.top
@@ -1200,7 +1225,11 @@ class ReaderActivity : Activity() {
                     val oldY=if (track) layout.getLineTop(layout.getLineForOffset(anchor)) else 0
                     val oldScroll=reader?.scrollY
                     if (existing!=null) spans.removeSpan(existing)
-                    view.insertPicture(span,start,start+marker.length)
+                    if (attachment!=null) {
+                        for (mark in spans.getSpans(start,end,MarkdownMark::class.java)) spans.removeSpan(mark)
+                        spans.removeSpan(attachment)
+                    }
+                    view.insertPicture(span,start,end)
                     if (track && start<anchor) view.post {
                         if (view===activeText && reader!!.scrollY==oldScroll && view.layout!=null) {
                             reader.scrollBy(0,view.layout.getLineTop(view.layout.getLineForOffset(anchor))-oldY)

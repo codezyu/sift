@@ -33,6 +33,27 @@ internal object ArticleSource {
         }
     }
 
+    fun media(root:Element,webImages:Boolean) {
+        val query=if (webImages) "video,audio,img" else "video,audio"
+        for (el in root.select(query)) {
+            if (el.parents().any { it.normalName() in setOf("pre","code","audio","video") }) continue
+            val src=el.selectFirst("source[src]") ?: el
+            val url=listOf("data-original","data-src","src").firstNotNullOfOrNull { name ->
+                val link=src.absUrl(name).ifBlank { src.attr(name) }
+                WebSource.imageUrl(if (link.startsWith("//")) "https:$link" else link)
+            } ?: continue
+            val dest=url.replace("(","%28").replace(")","%29")
+            val link=when (el.normalName()) {
+                "audio" -> "[播放音频]($dest \"audio\")"
+                "video" -> "[播放视频]($dest \"video\")"
+                else -> "![图片]($dest)"
+            }
+            val parent=el.parent()
+            val target=if (parent!=null && parent.normalName()=="a" && parent.childrenSize()==1 && parent.text().isBlank()) parent else el
+            target.replaceWith(TextNode("\n\n$link\n\n"))
+        }
+    }
+
     fun format(root:Element) {
         for (el in root.select("h1,h2,h3,h4,h5,h6,strong,b,em,i,code,pre,blockquote,li,a[href]").reversed()) {
             if (el.parents().any { it.normalName()=="pre" }) continue

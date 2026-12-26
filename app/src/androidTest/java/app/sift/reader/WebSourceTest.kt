@@ -23,7 +23,7 @@ class WebSourceTest {
 
     @Test fun gmwBodyWithoutEditorOrRecommendations() {
         val article=WebSource.extract(html,link,"主题文章")
-        check(article.getString("text")=="$first\n\n分节\n\n$last")
+        check(article.getString("text")=="$first\n\n**分节**\n\n$last")
         check(article.getJSONObject("origin").getString("key")=="web:$link")
     }
 
@@ -88,7 +88,7 @@ class WebSourceTest {
             queue.append(TOPICS,0,cards)
             val ready=queue.pending(TOPICS,0,emptySet(),false).single()
             check(ready.key==good.key && ready.summary==good.summary)
-            check(ready.article!!.getString("text")=="$first\n\n分节\n\n$last")
+            check(ready.article!!.getString("text")=="$first\n\n**分节**\n\n$last")
             queue.consume(listOf(ready.key))
             check(queue.pending(TOPICS,0,emptySet(),false).isEmpty())
         }

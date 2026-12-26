@@ -39,8 +39,11 @@ internal open class ArticlePicture(drawable:Drawable,image:String,width:Int,priv
 internal class WaitingPicture(width:Int,column:Int,w:Int,h:Int) :
     ArticlePicture(android.graphics.drawable.ColorDrawable(Color.rgb(240,236,228)),"",width,column,w,h)
 
-internal class ResearchPicture(drawable:Drawable,image:String,val pageUrl:String,width:Int,column:Int) :
+internal open class WebPicture(drawable:Drawable,image:String,width:Int,column:Int) :
     ArticlePicture(drawable,image,width,column)
+
+internal class ResearchPicture(drawable:Drawable,image:String,val pageUrl:String,width:Int,column:Int) :
+    WebPicture(drawable,image,width,column)
 
 internal fun showPicture(host: Activity, picture: ImageSpan) {
     val dialog = Dialog(host,android.R.style.Theme_Material_NoActionBar_Fullscreen)
@@ -75,9 +78,9 @@ internal fun showPicture(host: Activity, picture: ImageSpan) {
     dialog.setContentView(root)
     dialog.show()
     val thumbnail = picture.drawable.constantState?.newDrawable(host.resources)?.mutate()
-    val loader=if (picture is ResearchPicture) WebSource.pictureLoader(host) else host.imageLoader
+    val loader=if (picture is WebPicture) WebSource.pictureLoader(host) else host.imageLoader
     view.load(picture.source,loader) {
-        if (picture !is ResearchPicture) addHeader("Referer",ZhihuSite.HOME)
+        if (picture !is WebPicture) addHeader("Referer",ZhihuSite.HOME)
         size(2560,3200)
         placeholder(thumbnail)
         error(thumbnail)

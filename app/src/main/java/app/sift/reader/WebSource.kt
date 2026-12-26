@@ -58,6 +58,14 @@ object WebSource {
             }
         }).build()
 
+    // Stream from the same public endpoints as article pictures without the picture byte limit.
+    internal val mediaHttp by lazy {
+        http.newBuilder().callTimeout(0,TimeUnit.SECONDS).addInterceptor { chain ->
+            if (publicUrl(chain.request().url.toString())==null) throw java.io.IOException("不可用的媒体地址")
+            chain.proceed(chain.request())
+        }.build()
+    }
+
     fun load(entry:JSONObject):JSONObject = load(entry) { request -> http.newCall(request).execute() }
 
     internal fun load(entry:JSONObject,fetch:(Request)->Response):JSONObject {
@@ -91,7 +99,7 @@ object WebSource {
     }
 
     fun extract(html:String,url:String,title:String):JSONObject =
-        article(Jsoup.parse(html),url,title,android.net.Uri.parse(url).host.orEmpty())
+        article(Jsoup.parse(html,url),url,title,android.net.Uri.parse(url).host.orEmpty())
 
     private val spaces=Regex("""[\s\u00a0]+""")
     private fun paragraphs(root:Element):String {
@@ -104,7 +112,13 @@ object WebSource {
         }
         root.traverse(object:NodeVisitor {
             override fun head(node:Node,depth:Int) {
-                if (node is TextNode) line.append(node.wholeText)
+                if (node is TextNode) {
+                    val value=node.wholeText
+                    if (value.startsWith("\n\n") && value.endsWith("\n\n") && value.isNotBlank()) {
+                        flush()
+                        parts.add(value.trim())
+                    } else line.append(value)
+                }
                 if (node is Element && (node.isBlock || node.normalName()=="br")) flush()
             }
             override fun tail(node:Node,depth:Int) {
@@ -124,11 +138,11 @@ object WebSource {
             "display:none" in style || "visibility:hidden" in style
         }.forEach { it.remove() }
         // Prefer the publisher's body, then semantic containers, then a cluster of prose paragraphs.
-        fun best(candidates:Collection<Element>):String? = candidates.asSequence().mapNotNull { region ->
-            val text=paragraphs(region)
-            if (text.length !in 100..300000 || region.select("a").text().length>text.length/2) null else text
-        }.maxByOrNull { it.length }
-        val content=best(doc.select("[itemprop=articleBody],.u-mainText,#js_content,#artibody,#articleContent,#content_views,"+
+        fun best(candidates:Collection<Element>):Element? = candidates.asSequence().mapNotNull { region ->
+            val length=paragraphs(region).length
+            if (length !in 100..300000 || region.select("a").text().length>length/2) null else region to length
+        }.maxByOrNull { it.second }?.first
+        val region=best(doc.select("[itemprop=articleBody],.u-mainText,#js_content,#artibody,#articleContent,#content_views,"+
             "#article-content,.article-content,.article-body,.post-content,.entry-content,.rich_media_content,"+
             ".article_content,.article-detail,.news-content,.TRS_Editor,.markdown-body,.post_body,.content-detail"))
             ?: best(doc.select("article"))
@@ -136,6 +150,9 @@ object WebSource {
             ?: best(doc.select("p").filter { it.text().length>=30 && it.select("a").isEmpty() }
                 .groupingBy { it.parent() }.eachCount().filterValues { it>=2 }.keys.filterNotNull())
             ?: throw ReaderError("未识别到可阅读的公开正文，网页可能需要登录或动态加载")
+        ArticleSource.media(region,true)
+        ArticleSource.format(region)
+        val content=paragraphs(region)
         val origin=JSONObject().put("key","web:$link").put("url",link).put("kind","网页原文").put("author",host)
         return JSONObject().put("title",title.ifBlank { doc.title().ifBlank { host } })
             .put("text",content).put("origin",origin)

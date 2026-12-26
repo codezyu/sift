@@ -208,6 +208,14 @@ if (adopt!=null) "采纳选中" else null,"复制","全选")
         (text as android.text.Spannable).setSpan(picture,start,end,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     }
 
+    fun linkAt(x:Float,y:Float):ReadingLink? {
+        val content=text as? Spanned ?: return null
+        val offset=getOffsetForPosition(x,y)
+        val line=layout.getLineForVertical((y-totalPaddingTop).toInt())
+        if (x-totalPaddingLeft !in layout.getLineLeft(line)..layout.getLineRight(line)) return null
+        return content.getSpans(offset,offset,ReadingLink::class.java).firstOrNull()
+    }
+
     fun pictureAt(x:Float,y:Float):ArticlePicture? {
         val lines=layout ?: return null
         if (!hasPictures || x<0 || x>=width) return null

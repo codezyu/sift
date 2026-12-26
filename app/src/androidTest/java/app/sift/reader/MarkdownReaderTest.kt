@@ -57,4 +57,23 @@ class MarkdownReaderTest {
             check(pixels.any { Color.alpha(it)>0 })
         }
     }
+
+    @Test fun markdownMediaLinksAndCodeStayDistinct()=runBlocking {
+        val raw="![照片](https://media.example.org/photo.png)\n\n[课程](https://media.example.org/lesson.mp4?part=2)\n\nhttps://media.example.org/audio.mp3\n\n`https://media.example.org/code.mp4`"
+        val text=MarkdownReader.render(raw,600,40f,Color.BLACK)
+        val links=text.getSpans(0,text.length,ReadingLink::class.java)
+        check(links.map { it.kind }==listOf(MediaKind.IMAGE,MediaKind.VIDEO,MediaKind.AUDIO))
+        check(links[1].label=="课程")
+        check(text.toString()==raw)
+    }
+
+    @Test fun webSourcesKeepRelativePicturesAndMediaTypes()=runBlocking {
+        val html="""<article><h2>测试</h2><p>${"内容".repeat(60)}</p>
+            <img src="/photo.jpg"><video><source src="/stream"></video><audio src="/sound.mp3"></audio></article>"""
+        val source=WebSource.extract(html,"https://example.org/post","文章").getString("text")
+        val styled=MarkdownReader.render(source,640,40f,Color.BLACK)
+        val links=styled.getSpans(0,styled.length,ReadingLink::class.java)
+        check(links.map { it.kind }==listOf(MediaKind.IMAGE,MediaKind.VIDEO,MediaKind.AUDIO)) { source }
+        check(links[0].url=="https://example.org/photo.jpg")
+    }
 }
