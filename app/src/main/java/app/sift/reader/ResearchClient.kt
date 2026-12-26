@@ -74,6 +74,7 @@ enum class Service(val slot: String, val title: String) {
 }
 enum class Role(val service: Service, val title: String) {
     REVISE(Service.ANALYSIS,"整理与改写"), RECAP(Service.ANALYSIS,"探索回顾"), COMBINE(Service.ANALYSIS,"融合两篇"), GLOSS(Service.ANALYSIS,"术语预分析"), TOPICS(Service.SEARCH,"主题推荐"), RANK(Service.ANALYSIS,"知乎推荐筛选"),
+    FEEDBACK(Service.ANALYSIS,"推荐提示词优化"),
     SEARCH(Service.SEARCH,"主动搜索"), RESEARCH(Service.SEARCH,"选区与全文深搜"),
     DIRECT(Service.ANALYSIS,"直接解答"), ANALYZE(Service.ANALYSIS,"研究分析"), SUMMARY(Service.ANALYSIS,"文章摘要"),
     COMMENTS(Service.ANALYSIS,"评论归纳"), TAGS(Service.ANALYSIS,"自动标签"), MERGE(Service.ANALYSIS,"采纳融合")

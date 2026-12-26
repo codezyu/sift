@@ -7,9 +7,9 @@ import android.widget.EditText
 import org.json.JSONObject
 
 object PromptSettings {
-    private val labels = linkedMapOf("tidy" to "整理文章","rewrite" to "局部改写","recap" to "探索回顾","combine" to "融合两篇","gloss" to "术语预分析","topics" to "主题推荐","rank" to "知乎推荐筛选","common" to "通用写作风格","search" to "联网深搜","figures" to "深搜配图","direct" to "直接解答",
+    private val labels = linkedMapOf("tidy" to "整理文章","rewrite" to "局部改写","recap" to "探索回顾","combine" to "融合两篇","gloss" to "术语预分析","topics" to "主题推荐","feedback" to "推荐提示词优化","rank" to "知乎推荐筛选","common" to "通用写作风格","search" to "联网深搜","figures" to "深搜配图","direct" to "直接解答",
         "analysis" to "研究分析","comments" to "评论归纳","commentMerge" to "评论融合","summary" to "文章摘要","merge" to "采纳融合","tags" to "自动标签")
-    private fun prefs(ctx:Context) = ctx.getSharedPreferences("model-prompts",Context.MODE_PRIVATE)
+    internal fun prefs(ctx:Context) = ctx.getSharedPreferences("model-prompts",Context.MODE_PRIVATE)
     fun snapshot(ctx:Context,args:JSONObject):JSONObject {
         val names = when {
             args.getString("op")=="rewrite" -> listOf("rewrite","search")
@@ -25,13 +25,18 @@ object PromptSettings {
         }
     }
     fun text(ctx:Context, key:String):String = prefs(ctx).getString(key,null)
-        ?: JSONObject(ctx.assets.open("defaults.json").bufferedReader().use { it.readText() }).getString(key)
+        ?: defaultText(ctx,key)
+    internal fun defaultText(ctx:Context,key:String) = JSONObject(ctx.assets.open("defaults.json").bufferedReader().use { it.readText() }).getString(key)
     fun show(ctx:Activity) {
         val defaults = JSONObject(ctx.assets.open("defaults.json").bufferedReader().use { it.readText() })
         val prefs = prefs(ctx)
         val items = labels.map { (name,title) -> title + if (prefs.contains(name)) " · 自定义" else "" }
         AlertDialog.Builder(ctx).setTitle("提示词").setItems(items.toTypedArray()) { _,index ->
             val key = labels.keys.elementAt(index)
+            if (key=="topics") {
+                RecommendationSettings.editPrompt(ctx)
+                return@setItems
+            }
             val base = defaults.getString(key)
             val editor = EditText(ctx).apply {
                 minLines=5

@@ -16,6 +16,7 @@ const val TOPICS = "feedTopics"
 
 data class FeedEntry(val zhihu:ZhihuCard?=null,val web:JSONObject?=null,
                      val article:JSONObject?=null,val summary:String="",val ad:Boolean=false) {
+    var rating:String?=null
     val title get() = zhihu?.title ?: web!!.getString("title")
     val url get() = zhihu?.canonical ?: web!!.getString("url")
     val key get() = zhihu?.key ?: "web:$url"
@@ -64,12 +65,13 @@ fun topicItems(reply:JSONObject):List<FeedEntry> {
         .flatMap { rows(it.optJSONArray("sources")) }
     val citations=rows(reply.optJSONArray("annotations")).mapNotNull { it.optJSONObject("url_citation") }
     val summaries=jsonResults(reply.optString("content")).associateBy { it.optString("url") }
+    val order=summaries.keys.withIndex().associate { it.value to it.index }
     return (candidates+citations).mapNotNull { source ->
         val url=source.optString("url")
         val uri=Uri.parse(url)
         if (uri.scheme!="https" || uri.host.isNullOrEmpty() || uri.userInfo!=null || source.optString("title").isBlank()) null
         else FeedEntry(web=source,summary=summaries[url]?.optString("summary").orEmpty())
-    }.distinctBy { it.url }.sortedByDescending { it.summary.isNotBlank() }.take(15)
+    }.distinctBy { it.url }.sortedBy { order[it.url] ?: Int.MAX_VALUE }.take(15)
 }
 
 internal suspend fun readableTopics(items:List<FeedEntry>,load:suspend (JSONObject)->JSONObject):List<FeedEntry> =
@@ -170,6 +172,20 @@ class DailyFeed(ctx:Context,params:WorkerParameters):CoroutineWorker(ctx,params)
     }
 }
 
+internal fun feedPayload(role:Role,system:String,content:String):JSONObject {
+    val payload=JSONObject().put("stream",false).put("max_tokens",3200)
+        .put("model",if (role==Role.TOPICS) "deepseek-flash" else "deepseek-v4.1-flash")
+        .put("messages",JSONArray().put(JSONObject().put("role","system").put("content",system))
+            .put(JSONObject().put("role","user").put("content",content)))
+    if (role==Role.TOPICS) payload.put("tools",JSONArray().put(JSONObject().put("type","deepseek_web_search")))
+        .put("thinking",JSONObject().put("type","disabled"))
+    return payload
+}
+
+internal fun topicPayload(prompt:String,topics:String):JSONObject =
+    feedPayload(Role.TOPICS,prompt+" 仅输出 JSON 数组，按推荐优先级排列，每项包含实际来源 url 和一句话 summary。",
+        "日期 "+LocalDate.now()+"，主题 "+topics)
+
 class FeedWorker(ctx:Context,params:WorkerParameters):CoroutineWorker(ctx,params) {
     private val rec=Recommendations(ctx)
     private val keys=ApiKeys.shared(ctx)
@@ -180,13 +196,8 @@ class FeedWorker(ctx:Context,params:WorkerParameters):CoroutineWorker(ctx,params
         withContext(Dispatchers.Main) { session.fetch(url) }
     }
     private suspend fun model(role:Role,system:String,content:String):JSONObject {
-        val payload=JSONObject().put("stream",false).put("max_tokens",3200)
-            .put("model",if (role==Role.TOPICS) "deepseek-flash" else "deepseek-v4.1-flash")
-            .put("messages",JSONArray().put(JSONObject().put("role","system").put("content",system))
-                .put(JSONObject().put("role","user").put("content",content)))
-        if (role==Role.TOPICS) payload.put("tools",JSONArray().put(JSONObject().put("type","deepseek_web_search")))
-            .put("thinking",JSONObject().put("type","disabled"))
         return TaskCapacity.run(applicationContext,true) {
+            val payload=feedPayload(role,system,content)
             ModelTransport(keys).post(role,payload,UUID.randomUUID().toString())
         }
     }
@@ -239,10 +250,14 @@ class FeedWorker(ctx:Context,params:WorkerParameters):CoroutineWorker(ctx,params
                 val candidates=if (reuse) {
                     rec.queue.pending(LEGACY_TOPICS,revision,seen,false,15)
                 } else {
+                    // Wait outside the capacity limit so a single worker slot cannot deadlock.
+                    FeedbackWorker.awaitPending(applicationContext)
                     setProgress(workDataOf("phase" to "按兴趣主题联网检索"))
-                    val system=PromptSettings.text(applicationContext,"topics")+
-                        " 仅输出 JSON 数组，每项包含实际来源 url 和一句话 summary。"
-                    topicItems(model(Role.TOPICS,system,"日期 "+LocalDate.now()+"，主题 "+topics))
+                    val reply=TaskCapacity.run(applicationContext,true) {
+                        val payload=topicPayload(PromptSettings.text(applicationContext,"topics"),topics)
+                        ModelTransport(keys).post(Role.TOPICS,payload,UUID.randomUUID().toString())
+                    }
+                    topicItems(reply)
                 }
                 val items=candidates.distinctBy { feedIdentity(it.key) }.filterNot {
                     feedIdentity(it.key) in seen || rec.queue.known(source,revision,it.key)

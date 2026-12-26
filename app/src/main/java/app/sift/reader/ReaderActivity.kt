@@ -246,7 +246,7 @@ class ReaderActivity : Activity() {
             pageWork().associate { it.id to (it.state==WorkInfo.State.FAILED) } else emptyMap()
         val before=readerJobs()
         visibleTasks = all.filter { it.state != WorkInfo.State.CANCELLED && !dismissed.contains(it.id.toString()) &&
-            !(it.state==WorkInfo.State.SUCCEEDED && ("op:tags" in it.tags || it.feedSource()!=null)) }
+            !(it.state==WorkInfo.State.SUCCEEDED && ("op:tags" in it.tags || FEEDBACK_TASK in it.tags || it.feedSource()!=null)) }
         if (!busy && !reading && tab==Tab.LIBRARY && all.any { "op:tags" in it.tags && it.state==WorkInfo.State.SUCCEEDED &&
                 !dismissed.contains(it.id.toString()) }) {
             val cleared = dismissed.edit()
@@ -257,7 +257,7 @@ class ReaderActivity : Activity() {
         }
         updateQueueRows()
         updateNotice()
-        val finished=all.filter { it.state==WorkInfo.State.SUCCEEDED && it.feedSource()==null }.map { it.id }.toSet()
+        val finished=all.filter { it.state==WorkInfo.State.SUCCEEDED && FEEDBACK_TASK !in it.tags && it.feedSource()==null }.map { it.id }.toSet()
         val changed=before!=readerJobs()
         val completed=(finished-lastCompleted).isNotEmpty()
         if (completed) pendingReload=true
@@ -334,7 +334,8 @@ class ReaderActivity : Activity() {
                 .setPositiveButton("重试") { _,_ ->
                     try {
                         val source=info.feedSource()
-                        if (source!=null) recommendations.enqueue(source,true)
+                        if (FEEDBACK_TASK in info.tags) FeedbackWorker.enqueue(this)
+                        else if (source!=null) recommendations.enqueue(source,true)
                         else {
                             val args = JSONObject(ResearchWorker.file(this,task).readText())
                             ResearchWorker.queue(this,args)
@@ -1441,6 +1442,11 @@ class ReaderActivity : Activity() {
                     setColor(Color.rgb(247,236,224))
                 }
             })
+            if (list===feed && item.web!=null) {
+                val rate=action(item.rating ?: "评价") { rateTopic(item) }
+                rate.contentDescription="评价这条推荐"
+                byline.addView(rate)
+            }
             card.addView(byline)
             panel.addView(card,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(12) })
             if (list===feed) unseenViews[card]=feedIdentity(item.key)
@@ -1457,6 +1463,23 @@ class ReaderActivity : Activity() {
             panel.post { markVisibleCards() }
         }
     }
+    private fun rateTopic(item:FeedEntry) {
+        val choices=arrayOf("好","差","偏离主题","内容太浅","信息过时","内容重复","广告软文","自己写原因…")
+        fun record(reason:String,label:String) {
+            if (reason.isBlank()) return
+            TopicFeedback(this).record(item,reason)
+            item.rating=label
+            FeedbackWorker.enqueue(this)
+            if (!reading && tab==Tab.HOME) paintCards(feed)
+        }
+        AlertDialog.Builder(this).setTitle("评价这条推荐")
+            .setItems(choices) { _,index ->
+                if (index==choices.lastIndex) {
+                    input("希望以后怎么推荐？","","提交") { record(it.trim(),"已评价") }
+                } else record(choices[index],choices[index])
+            }.setNegativeButton("取消",null).show()
+    }
+
     private fun savedIndex(item:ZhihuCard) = (0 until pages.length()).firstOrNull {
         pages.getJSONObject(it).optJSONObject("origin")?.optString("key") == item.key
     } ?: -1
@@ -1977,7 +2000,7 @@ class ReaderActivity : Activity() {
                 section("阅读与交互")
                 row("阅读与探索","字号、行距、提问方式与快速释义") { options.show() }
                 section("内容与推荐")
-                row("推荐管理","信息源、兴趣主题、自动更新与广告过滤") {
+                row("推荐管理","兴趣主题、推荐提示词、信息源与过滤") {
                     RecommendationSettings.show(this,recommendations) { feed.started=false; refreshRecommendations(false) }
                 }
                 row("知乎账号","登录、验证或退出知乎") {
@@ -2250,6 +2273,9 @@ class ReaderActivity : Activity() {
         if (!original) {
             items["全文提问"]={ ask(JSONObject().put("whole",true)) }
             if (options.automatic && !page.has("parent")) items["下次选词先确认"]={ options.once=true }
+        }
+        feed.items.firstOrNull { it.web!=null && it.key==articleKey() }?.let { entry ->
+            items["评价这条推荐"]={ rateTopic(entry) }
         }
         if (preview!=null) {
             items["加入书库"]={ tagDialog(true) }
