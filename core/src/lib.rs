@@ -436,9 +436,20 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
     Ok(())
 }
 
-fn run(db: &mut Connection, req: &Value) -> Result<Value> {
+fn run_encoded(db: &mut Connection, req: &Value) -> Result<String> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS notebook(id INTEGER PRIMARY KEY, snapshot TEXT NOT NULL)")?;
+    // The persisted snapshot is already the exact UniFFI response. Leave old
+    // notebooks on the migration path, including its transactional rewrite.
+    if req["op"]=="read" && req["plan"]!=true && req["taskId"].is_null() && req["preview"].is_null() {
+        let current:Option<String>=tx.query_row(
+            "SELECT (SELECT snapshot FROM notebook WHERE id=1 AND json_extract(snapshot,'$.schema')=2)",
+            [], |r|r.get(0))?;
+        if let Some(encoded)=current {
+            tx.commit()?;
+            return Ok(encoded);
+        }
+    }
     let snapshot: Option<String> = tx.query_row("SELECT (SELECT snapshot FROM notebook WHERE id=1)",[],|r|r.get(0))?;
     let mut state = match snapshot {
         Some(s) => serde_json::from_str(&s)?,
@@ -455,12 +466,12 @@ fn run(db: &mut Connection, req: &Value) -> Result<Value> {
             return Err("不支持后台修改正文".into());
         }
         let pages = state["pages"].as_array().unwrap();
-        if pages.iter().any(|p| contains_result(p,task)) { return Ok(state); }
+        if pages.iter().any(|p| contains_result(p,task)) { return Ok(state.to_string()); }
         if req["op"] != "search" && req["op"]!="combine" && req["preview"].is_null() {
             let key = req["sourceKey"].as_str().ok_or("缺少来源书页")?;
             let index = resolve(pages,key)?;
             if req["op"]=="tags" && pages[index]["tags"].as_array().is_some_and(|a| !a.is_empty()) {
-                return Ok(json!({"skip":true}));
+                return Ok(json!({"skip":true}).to_string());
             }
             if pages[index]["head"] != req["sourceVersion"] { return Err("原书页已有修改，请重新选取".into()); }
             state["current"] = json!(index);
@@ -485,7 +496,7 @@ fn run(db: &mut Connection, req: &Value) -> Result<Value> {
             return Err("入库后的正文已变化，请重新选取".into());
         }
     }
-    if req["plan"] == true { return research::plan(&state,req); }
+    if req["plan"] == true { return Ok(research::plan(&state,req)?.to_string()); }
     apply(&mut state,req)?;
     if let Some(task) = background {
         let index = state["current"].as_u64().unwrap() as usize;
@@ -504,30 +515,47 @@ fn run(db: &mut Connection, req: &Value) -> Result<Value> {
         if !previous.is_null() { state["current"] = previous; }
         state["epoch"] = epoch;
     }
+    let encoded=state.to_string();
     if migrated || req["op"] != "read" {
-        tx.execute("INSERT OR REPLACE INTO notebook VALUES (1,?1)",[state.to_string()])?;
+        tx.execute("INSERT OR REPLACE INTO notebook VALUES (1,?1)",[&encoded])?;
     }
     tx.commit()?;
     if background.is_some() && req["compact"]==true {
         let tag = state["pages"].as_array().unwrap().iter().skip(old_count)
             .find(|p| p["parent"].is_null()).map(|p|json!({"sourceKey":p["scrollKey"],"sourceVersion":p["head"],
                 "merge":p["comments"].is_array()}));
-        return Ok(json!({"saved":true,"tag":tag}));
+        return Ok(json!({"saved":true,"tag":tag}).to_string());
     }
-    Ok(state)
+    Ok(encoded)
 }
 
 #[uniffi::export]
 pub fn dispatch(path: String, request: String) -> String {
-    let result = (|| -> Result<Value> {
-        run(&mut Connection::open(path)?, &serde_json::from_str(&request)?)
+    let result = (|| -> Result<String> {
+        run_encoded(&mut Connection::open(path)?, &serde_json::from_str(&request)?)
     })();
-    result.unwrap_or_else(|e|json!({"error":e.to_string()})).to_string()
+    result.unwrap_or_else(|e|json!({"error":e.to_string()}).to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn run(db:&mut Connection,req:&Value)->Result<Value> {
+        Ok(serde_json::from_str(&run_encoded(db,req)?)?)
+    }
+
+    #[test]
+    fn read_reuses_the_persisted_response_and_migrates_old_data() {
+        let mut db=Connection::open_in_memory().unwrap();
+        let read=json!({"op":"read"});
+        assert_eq!(run(&mut db,&read).unwrap(),initial());
+        let written=run_encoded(&mut db,&json!({"op":"new","text":"文章📕","epoch":0})).unwrap();
+        assert_eq!(run_encoded(&mut db,&read).unwrap(),written);
+        db.execute("UPDATE notebook SET snapshot=?1",[r#"{"pages":[],"current":null,"epoch":0}"#]).unwrap();
+        assert_eq!(run(&mut db,&read).unwrap(),initial());
+        assert_eq!(run(&mut db,&read).unwrap(),initial());
+    }
 
     #[test]
     fn utf16_boundaries() {

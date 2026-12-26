@@ -71,7 +71,7 @@ class ReadingNotes(val body:String, children:List<Pair<Int,JSONObject>>, density
                 inserts.add(Insert(-1,anchor,begin,out.length))
                 continue
             }
-            val focus = child.optString("quote").replace('\n',' ').take(48)
+            val focus = child.optString("quote").take(48).replace('\n',' ')
             val question = child.optString("question")
             out.append("\n\n").append(if(question.isBlank()) "关于「$focus」" else "我问　$question")
                 .append("\n")
@@ -96,10 +96,29 @@ class ReadingNotes(val body:String, children:List<Pair<Int,JSONObject>>, density
             display.setSpan(QuoteSpan(Color.rgb(202,128,92),(density*3).toInt(),(density*10).toInt()),from,entry.end,flags)
         }
     }
-    fun sourceOffset(position:Int):Int = position-inserts.sumOf {
-        (position-it.begin).coerceIn(0,it.end-it.begin)
+    // Inserts are sorted in both coordinate systems. Only the last preceding
+    // insertion is needed, including when several answers share an anchor.
+    private inline fun preceding(test:(Insert)->Boolean):Insert? {
+        var lo=0
+        var hi=inserts.size
+        while (lo<hi) {
+            val mid=(lo+hi) ushr 1
+            if (test(inserts[mid])) lo=mid+1 else hi=mid
+        }
+        return inserts.getOrNull(lo-1)
     }
-    fun displayOffset(position:Int):Int = position+inserts.filter { it.anchor<position }.sumOf { it.end-it.begin }
+    fun sourceOffset(position:Int):Int {
+        val note=preceding { it.begin<=position } ?: return position
+        return note.anchor+(position-note.end).coerceAtLeast(0)
+    }
+    fun displayOffset(position:Int):Int {
+        val note=preceding { it.anchor<position } ?: return position
+        return position+(note.end-note.anchor)
+    }
+    private fun afterNotes(position:Int):Int {
+        val note=preceding { it.anchor<=position } ?: return position
+        return position+(note.end-note.anchor)
+    }
     fun markProtected(marks:JSONArray?) {
         if (marks==null) return
         for (i in 0 until marks.length()) {
@@ -109,7 +128,7 @@ class ReadingNotes(val body:String, children:List<Pair<Int,JSONObject>>, density
             val end=mark.getInt("end")
             if (start !in 0 until end || end>body.length) continue
             for (boundary in inserts.map { it.anchor }.filter { it>start && it<end }.distinct()+end) {
-                val from=displayOffset(start)+inserts.filter { it.anchor==start }.sumOf { it.end-it.begin }
+                val from=afterNotes(start)
                 display.setSpan(BackgroundColorSpan(color),from,displayOffset(boundary),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 start=boundary
             }
@@ -150,10 +169,12 @@ class ReadingNotes(val body:String, children:List<Pair<Int,JSONObject>>, density
             changed[i-1]=true
         }
         var run = -1
+        var cursor=0
         for (i in 0..length) {
-            val boundary = inserts.any { it.anchor==i+start }
+            while (cursor<inserts.size && inserts[cursor].anchor<i+start) cursor++
+            val boundary = cursor<inserts.size && inserts[cursor].anchor==i+start
             if (run>=0 && (i==length || !changed[i] || boundary)) {
-                val from=displayOffset(start+run)+inserts.filter { it.anchor==start+run }.sumOf { it.end-it.begin }
+                val from=afterNotes(start+run)
                 val to=displayOffset(start+i)
                 display.setSpan(BackgroundColorSpan(changeColor),from,to,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 display.setSpan(ForegroundColorSpan(Color.rgb(129,55,32)),from,to,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -162,5 +183,5 @@ class ReadingNotes(val body:String, children:List<Pair<Int,JSONObject>>, density
             if (i<length && changed[i] && run<0) run=i
         }
     }
-    fun childAt(position:Int) = inserts.firstOrNull { position in it.begin until it.end }?.index
+    fun childAt(position:Int) = preceding { it.begin<=position }?.takeIf { position<it.end }?.index
 }

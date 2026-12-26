@@ -193,8 +193,12 @@ class ReaderActivity : Activity() {
 
     private var currentNotes:ReadingNotes?=null
     private var refreshJob:Job?=null
-    private var lastCompleted=setOf<java.util.UUID>()
-    private var pendingReload=false
+    private var lastCompleted:Set<java.util.UUID>?=null
+    // A foreground command already returns the latest snapshot. Only work finishing
+    // after it started can require another read.
+    private var dataGeneration=0L
+    private var loadedGeneration=0L
+    private var imageJob:Job?=null
     private var taskNotice:TextView?=null
     private fun updateNotice() {
         val label=taskNotice ?: return
@@ -254,41 +258,53 @@ class ReaderActivity : Activity() {
         val before=readerJobs()
         visibleTasks = all.filter { it.state != WorkInfo.State.CANCELLED && !dismissed.contains(it.id.toString()) &&
             !(it.state==WorkInfo.State.SUCCEEDED && ("op:tags" in it.tags || FEEDBACK_TASK in it.tags || it.feedSource()!=null)) }
-        if (!busy && !reading && tab==Tab.LIBRARY && all.any { "op:tags" in it.tags && it.state==WorkInfo.State.SUCCEEDED &&
-                !dismissed.contains(it.id.toString()) }) {
-            val cleared = dismissed.edit()
-            all.filter { "op:tags" in it.tags && it.state==WorkInfo.State.SUCCEEDED }
-                .forEach { cleared.putBoolean(it.id.toString(),true) }
-            cleared.apply()
-            request("read")
-        }
         updateQueueRows()
         updateNotice()
-        val finished=all.filter { it.state==WorkInfo.State.SUCCEEDED && FEEDBACK_TASK !in it.tags && it.feedSource()==null }.map { it.id }.toSet()
+        val finished=all.filter { it.state==WorkInfo.State.SUCCEEDED && FEEDBACK_TASK !in it.tags && it.feedSource()==null }
+        val previous=lastCompleted
+        lastCompleted=finished.mapTo(hashSetOf()) { it.id }
+        val completed=if (previous==null) emptyList() else finished.filter { it.id !in previous }
+        if (completed.isNotEmpty()) dataGeneration++
         val changed=before!=readerJobs()
-        val completed=(finished-lastCompleted).isNotEmpty()
-        if (completed) pendingReload=true
-        if (completed || changed) {
-            refreshJob?.cancel()
-            refreshJob=scope.launch {
-                do { delay(if (changed) 90 else 350) } while (busy || !hasWindowFocus() || (tab==Tab.LIBRARY && currentFocus is EditText) || activeText?.selectedRange!=null ||
-                    android.os.SystemClock.uptimeMillis()-lastMovement<700 || state.length()==0)
-                if (pendingReload) {
-                    pendingReload=false
-                    if (reading || tab==Tab.LIBRARY || tab==Tab.SEARCH) request("read")
-                } else if (reading) {
-                    savePosition()
-                    render()
+        val refresh=when {
+            completed.isEmpty() -> false
+            !reading -> tab==Tab.LIBRARY || (tab==Tab.SEARCH && completed.any { "op:search" in it.tags })
+            state.length()==0 || (preview==null && pages.length()==0) -> true
+            else -> {
+                val origin=ResearchWorker.owner(articleKey())
+                val saved=if (preview==null) ResearchWorker.owner(bookKey(page,id)) else origin
+                completed.any { work ->
+                    "op:adopt" in work.tags ||
+                        ("op:tags" !in work.tags && (origin in work.tags || saved in work.tags))
                 }
             }
         }
-        lastCompleted=finished
+        if (!changed && !refresh) return
+        refreshJob?.cancel()
+        refreshJob=scope.launch {
+            do { delay(if (changed) 90 else 350) } while (busy || !hasWindowFocus() ||
+                (!reading && currentFocus is EditText) || activeText?.selectedRange!=null ||
+                android.os.SystemClock.uptimeMillis()-lastMovement<700 || state.length()==0)
+            if (loadedGeneration!=dataGeneration) {
+                if (reading || tab==Tab.LIBRARY || tab==Tab.SEARCH) request("read")
+            } else if (changed && reading) {
+                savePosition()
+                render()
+            }
+        }
     }
 
-    private fun dismissTask(info:WorkInfo) {
-        dismissed.edit().putBoolean(info.id.toString(),true).apply()
-        ResearchWorker.file(this,info.id.toString()).delete()
-        updateTasks(visibleTasks)
+    private fun dismissTask(info:WorkInfo)=dismissTasks(listOf(info))
+
+    private fun dismissTasks(items:List<WorkInfo>) {
+        if (items.isEmpty()) return
+        val edit=dismissed.edit()
+        for (task in items) edit.putBoolean(task.id.toString(),true)
+        edit.apply()
+        updateTasks(jobs.value.orEmpty())
+        scope.launch(Dispatchers.IO) {
+            for (task in items) ResearchWorker.file(applicationContext,task.id.toString()).delete()
+        }
     }
 
     private fun updateQueueRows() {
@@ -323,7 +339,7 @@ class ReaderActivity : Activity() {
             .setAdapter(adapter) { _,i -> queueRows.getOrNull(i)?.let { taskDetail(it) } }
             .setNegativeButton("关闭",null)
             .setNeutralButton("清除已完成") { _,_ ->
-                visibleTasks.filter { it.state==WorkInfo.State.SUCCEEDED }.forEach { dismissTask(it) }
+                dismissTasks(visibleTasks.filter { it.state==WorkInfo.State.SUCCEEDED })
             }.show()
         dialog.setOnDismissListener { if (queueAdapter===adapter) { queueAdapter=null; queueRows=emptyList() } }
     }
@@ -398,8 +414,7 @@ class ReaderActivity : Activity() {
             args.put("preview",JSONObject(it.toString()).put("approved",comments.approved()))
         }
         if (op=="import") args.put("approved",comments.approved())
-        if (op=="search") getSystemService(android.view.inputmethod.InputMethodManager::class.java)
-            .hideSoftInputFromWindow(window.decorView.windowToken,0)
+        if (op=="search") closeKeyboard()
         val remote = op in setOf("search","research","adopt","summary","combine","tidy","rewrite")
         if (remote) {
             val sessionKey = if (op=="search" || op=="combine") java.util.UUID.randomUUID().toString() else {
@@ -455,6 +470,7 @@ class ReaderActivity : Activity() {
             } catch (_:Exception) { message("无法创建后台任务") }
             return
         }
+        val generation=dataGeneration
         scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
@@ -469,6 +485,7 @@ class ReaderActivity : Activity() {
                     val savedY = if (op == "import" || op=="saveBranch") scroll?.scrollY else null
                     if (op=="openTask" && reading && preview==null && result.optInt("current")!=id)
                         route.add(bookKey(page,id))
+                    loadedGeneration=generation
                     state = result
                     if (op=="read" && preview!=null) {
                         val key=preview?.optJSONObject("origin")?.optString("key")
@@ -744,6 +761,9 @@ class ReaderActivity : Activity() {
         leaveShelf()
         activeText?.clearRange()
         activeText=null
+        currentNotes=null
+        imageJob?.cancel()
+        imageJob=null
         glossary.reset()
         taskNotice=null
         homeRefresh=null
@@ -764,7 +784,7 @@ class ReaderActivity : Activity() {
         tabScroll = null
         unseenViews.clear()
         feed.container = null; results.container = null
-        history.record(page,if (preview==null) id else -1)
+        if (displayedBook!=articleKey()) history.record(page,if (preview==null) id else -1)
         val child = page.has("parent")
         val work=pageWork()
         if (displayedBook!=articleKey()) toolsVisible=true
@@ -889,7 +909,7 @@ class ReaderActivity : Activity() {
                 } else {
                     val range=JSONObject().put("start",from).put("end",to)
                     val auto=fresh && options.automatic && !options.once && !child && questionDraft.isBlank()
-                    val available=runCatching { keys.pool(if (options.direct) Service.ANALYSIS else Service.SEARCH).names.isNotEmpty() }.getOrDefault(false)
+                    val available=auto && runCatching { keys.pool(if (options.direct) Service.ANALYSIS else Service.SEARCH).names.isNotEmpty() }.getOrDefault(false)
                     if (fresh) options.once=false
                     if (auto && available) {
                         request("research",range.put("direct",options.direct).put("taskLabel",notes.body.substring(from,to).take(30)))
@@ -1023,10 +1043,15 @@ class ReaderActivity : Activity() {
             false
         }
         scroll = reader
+        var lastStart=-1
         fun observeArea() {
+            if (article!==activeText) return
             val layout=article.layout ?: return
             val line=layout.getLineForVertical((reader.scrollY-article.top-article.totalPaddingTop).coerceAtLeast(0))
-            val offset=notes.sourceOffset(layout.getLineStart(line))
+            val start=layout.getLineStart(line)
+            if (start==lastStart) return
+            lastStart=start
+            val offset=notes.sourceOffset(start)
             glossary.visit(notes.body,offset)
         }
         reader.setOnScrollChangeListener { _,_,_,_,_ ->
@@ -1043,7 +1068,7 @@ class ReaderActivity : Activity() {
         controls(toolsVisible)
         setContentView(root)
         imageData?.let { sourceInfo ->
-            article.post { renderImages(article,sourceInfo,retry,notes) }
+            article.post { if (activeText===article) renderImages(article,sourceInfo,retry,notes) }
         }
         val jump=jumpQuote
         jumpQuote=null
@@ -1125,7 +1150,8 @@ class ReaderActivity : Activity() {
         if (width <= 0) return
         retry.visibility = View.GONE
         retry.setOnClickListener { renderImages(view,origin,retry,notes,loader) }
-        scope.launch {
+        imageJob?.cancel()
+        imageJob=scope.launch {
             for (i in 0 until images.length()) {
                 if (!view.isAttachedToWindow) break
                 val figure = figures?.getJSONObject(i)
@@ -1325,8 +1351,9 @@ class ReaderActivity : Activity() {
         feedRead?.cancel()
         feedRead = scope.launch {
             val prefs=recommendations.prefs
-            val excluded=(0 until pages.length()).mapNotNull { pages.getJSONObject(it).optJSONObject("origin")?.optString("key") }.toSet()
+            val snapshot=pages
             val pending=withContext(Dispatchers.IO) {
+                val excluded=(0 until snapshot.length()).mapNotNull { snapshot.getJSONObject(it).optJSONObject("origin")?.optString("key") }.toSet()
                 val read=history.list().map { it.optString("key") }.toSet()
                 recommendations.batch(excluded+read)
             }
@@ -1366,7 +1393,11 @@ class ReaderActivity : Activity() {
         var loading = false
         var started = false
         var job: Job? = null
+        var painted:List<FeedEntry>?=null
+        var paintedNote=""
+        var paintedLoading=false
         var container: LinearLayout? = null
+            set(value) { field=value; painted=null }
     }
     private var opening: Job? = null
     private var pendingCard: ZhihuCard? = null
@@ -1398,7 +1429,14 @@ class ReaderActivity : Activity() {
 
     private fun paintCards(list:FeedState) {
         val panel = list.container ?: return
-        if (list===feed) unseenViews.clear()
+        if (list===feed) {
+            homeRefresh?.isRefreshing=false
+            if (list.painted==list.items && list.paintedNote==list.note && list.paintedLoading==list.loading) return
+            list.painted=list.items
+            list.paintedNote=list.note
+            list.paintedLoading=list.loading
+            unseenViews.clear()
+        }
         panel.removeAllViews()
         val bar = stack(true)
         if (list === feed) bar.addView(label("发现",16,clay),LinearLayout.LayoutParams(0,-2,1f))
@@ -1462,7 +1500,6 @@ class ReaderActivity : Activity() {
             if (list===feed) unseenViews[card]=feedIdentity(item.key)
         }
         if (list===feed) {
-            homeRefresh?.isRefreshing=false
             if (!list.loading && list.items.isNotEmpty()) panel.addView(action("再看一批") { refreshRecommendations(true) })
             if (!list.loading && list.items.isEmpty()) {
                 panel.addView(action("设置推荐来源与主题") {
@@ -1498,7 +1535,7 @@ class ReaderActivity : Activity() {
         if (busy || opening?.isActive == true) return
         val saved = savedIndex(item)
         if (saved >= 0) { open(saved); return }
-        val dialog = AlertDialog.Builder(this).setMessage("正在获取知乎正文…")
+        val dialog = if (prepared!=null) null else AlertDialog.Builder(this).setMessage("正在获取知乎正文…")
             .setNegativeButton("取消") { _,_ -> opening?.cancel() }.setCancelable(false).show()
         opening = scope.launch {
             try {
@@ -1516,7 +1553,7 @@ class ReaderActivity : Activity() {
             catch (e:ReaderError) { detailError(item,e.explanation,false) }
             catch (e:LoginNeeded) { detailError(item,e.message.orEmpty(),true) }
             catch (_:Exception) { message("正文加载失败，未修改书库") }
-            finally { dialog.dismiss() }
+            finally { dialog?.dismiss() }
         }
     }
 
@@ -1720,6 +1757,12 @@ class ReaderActivity : Activity() {
         AlertDialog.Builder(this).setTitle(title).setView(field).setNegativeButton("取消",null)
             .setPositiveButton(confirm) { _,_ -> done(field.text.toString()) }.show()
     }
+    private fun closeKeyboard() {
+        currentFocus?.clearFocus()
+        getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            .hideSoftInputFromWindow(window.decorView.windowToken,0)
+    }
+
     private fun switchTab(next: Tab) {
         if (busy) return
         toolsVisible=false
@@ -1745,11 +1788,7 @@ class ReaderActivity : Activity() {
         tab = next
         getSystemService(android.view.inputmethod.InputMethodManager::class.java)
             .hideSoftInputFromWindow(window.decorView.windowToken,0)
-        val refresh = visibleTasks.any { it.state==WorkInfo.State.SUCCEEDED } ||
-            (tab==Tab.LIBRARY && jobs.value.orEmpty().any {
-                "op:tags" in it.tags && it.state==WorkInfo.State.SUCCEEDED && !dismissed.contains(it.id.toString())
-            })
-        if (refresh) request("read") else render()
+        if (dataGeneration!=loadedGeneration) request("read") else render()
     }
 
     private fun renderTabs(root: LinearLayout) {
@@ -1883,7 +1922,7 @@ class ReaderActivity : Activity() {
                 })
                 content.addView(action("知乎站内搜索") {
                     if (query.isBlank()) field.error = "请先输入问题"
-                    else fetchCards(results,query.trim())
+                    else { closeKeyboard(); fetchCards(results,query.trim()) }
                 })
                 notice(content)
                 val panel = stack()
@@ -2231,6 +2270,7 @@ class ReaderActivity : Activity() {
                 setText(localQuery)
                 setSelection(length())
                 imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                setOnEditorActionListener { _,_,_ -> closeKeyboard(); true }
                 addTextChangedListener(object:android.text.TextWatcher {
                     override fun beforeTextChanged(s:CharSequence?,a:Int,b:Int,c:Int) {}
                     override fun onTextChanged(s:CharSequence?,a:Int,b:Int,c:Int) { localQuery=s.toString() }

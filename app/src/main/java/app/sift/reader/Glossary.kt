@@ -14,18 +14,23 @@ class Glossary(private val ctx:Context, private val scope:CoroutineScope,private
     private var pending:Job?=null
     private var generation=0
     private var lastChunk=""
+    private var lastStart=-1
+    private var longestFirst=emptyList<String>()
     fun reset() {
         generation++
         pending?.cancel()
         terms.clear()
         attempted.clear()
         lastChunk=""
+        lastStart=-1
+        longestFirst=emptyList()
     }
     fun lookup(term:String)=if (options.gloss) terms[term] else null
     fun bounds(text:String,pos:Int):Pair<Int,Int>? {
-        for (term in terms.keys.sortedByDescending { it.length }) {
-            val start=text.lastIndexOf(term,pos)
-            if (start>=0 && pos<start+term.length) return start to start+term.length
+        for (term in longestFirst) {
+            for (start in pos downTo (pos-term.length+1).coerceAtLeast(0)) {
+                if (text.startsWith(term,start)) return start to start+term.length
+            }
         }
         return null
     }
@@ -33,6 +38,8 @@ class Glossary(private val ctx:Context, private val scope:CoroutineScope,private
         if (!options.prefetch && !options.gloss) return
         val paragraph=text.lastIndexOf("\n\n",(offset-2).coerceAtLeast(0)).let { if (it<0) 0 else it+2 }
         val start=paragraph+(offset-paragraph).coerceAtLeast(0)/1800*1800
+        if (start==lastStart) return
+        lastStart=start
         val chunk=text.substring(start,minOf(text.length,start+2000)).split("\n\n").take(3).joinToString("\n\n").trim()
         if (chunk.length<8 || lastChunk==chunk) return
         lastChunk=chunk
@@ -74,6 +81,7 @@ class Glossary(private val ctx:Context, private val scope:CoroutineScope,private
             val definition=item.optString("definition").trim()
             if (word.length in 2..48 && word in chunk && definition.isNotEmpty()) terms[word]=definition
         }
+        longestFirst=terms.keys.sortedByDescending { it.length }
         return true
     }
 }

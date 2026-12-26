@@ -97,6 +97,24 @@ class ReadingTest {
         } finally { TaskCapacity.configure(ctx,original) }
     }
 
+    @Test fun sharedAnchorsPreserveEverySourcePosition() {
+        val body="第一段\n\n第二段📚\n\n末尾"
+        fun waiting(quote:String)=JSONObject().put("quote",quote).put("status","正在思考…")
+        val notes=ReadingNotes(body,listOf(-2 to waiting("第一个词"),-3 to waiting("一"),-4 to waiting("第一段"),-5 to waiting("📚")),1f)
+        val text=notes.display.toString()
+        var original=0
+        for (i in text.indices) {
+            check(notes.sourceOffset(i)==original)
+            if (notes.childAt(i)==null) {
+                check(text[i]==body[original])
+                original++
+            }
+        }
+        check(original==body.length)
+        for (i in 0..body.length) check(notes.sourceOffset(notes.displayOffset(i))==i)
+        check(notes.sourceOffset(text.length)==body.length)
+    }
+
     @Test fun inlineAnswersDoNotChangeSelection() {
         val text = "前言📚内容。\n\n下一段。"
         val question = JSONObject("""{"focusStart":4,"quote":"内容","question":"解释含义","head":0,"versions":[{"text":"我的回答"}]}""")
