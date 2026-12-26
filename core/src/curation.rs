@@ -140,14 +140,27 @@ fn split(p:&Value,req:&Value) -> Result<(Vec<String>,Vec<(String,String)>)> {
     let clean=draft(body(p),&req["marks"],false)?;
     let mut gaps=Vec::new();
     let mut fixed=Vec::new();
+    // Keep a separate response ID for each paragraph, even when several
+    // adjacent paragraphs are editable. Preserve separators on-device.
+    fn gap(value:&str, gaps:&mut Vec<String>, fixed:&mut Vec<(String,String)>) {
+        let mut cursor=0;
+        for (i,_) in value.match_indices('\n') {
+            if !value[cursor..i].trim().is_empty() && !value[i+1..].trim_start().is_empty() {
+                gaps.push(value[cursor..i].to_owned());
+                fixed.push(("\n".into(),"plain".into()));
+                cursor=i+1;
+            }
+        }
+        gaps.push(value[cursor..].to_owned());
+    }
     let mut cursor=0;
     let kept=Value::Array(clean.marks);
     for (a,b,kind) in ranges(&clean.text,&kept)? {
-        gaps.push(clean.text[cursor..a].to_string());
+        gap(&clean.text[cursor..a],&mut gaps,&mut fixed);
         fixed.push((clean.text[a..b].to_string(),kind.to_string()));
         cursor=b;
     }
-    gaps.push(clean.text[cursor..].to_string());
+    gap(&clean.text[cursor..],&mut gaps,&mut fixed);
     Ok((gaps,fixed))
 }
 
@@ -217,6 +230,14 @@ mod tests {
         let result=tidy(&p,&req).unwrap();
         assert_eq!(result.text,"甲📚\n\n丙\n\n改写");
         assert_eq!(result.marks[1]["kind"],"lock");
+    }
+
+    #[test]
+    fn missing_paragraph_aborts_entire_rewrite() {
+        let p=page("文","一段\n\n二段");
+        let req=json!({"marks":[],"analysis":{"content":"[{\"id\":0,\"text\":\"修改一段\"}]"}});
+        assert_eq!(editable(&p,&req).unwrap().as_array().unwrap().len(),2);
+        assert!(tidy(&p,&req).is_err());
     }
 
     #[test]

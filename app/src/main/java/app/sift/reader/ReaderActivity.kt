@@ -451,7 +451,9 @@ class ReaderActivity : Activity() {
                         positions.edit().putInt(scrollKey(false),savedY).apply()
                         message("已加入书库")
                     }
-                    if (op=="setSummary") positions.edit().putInt(scrollKey(false),0).apply()
+                    if (op=="setSummary" || (op=="curate" && args.optBoolean("only"))) {
+                        positions.edit().putInt(scrollKey(false),0).remove(scrollKey(false)+".sample").apply()
+                    }
                     if (op=="curate" || op=="replace") {
                         toolsVisible=true
                         message("已保存新版本，可撤销")
@@ -855,6 +857,17 @@ class ReaderActivity : Activity() {
                 })
             }
         }
+        if (!original && version.has("change")) content.addView(action("查看本次修改") {
+            val edit=version.getJSONObject("change")
+            val start=edit.getInt("start")
+            val end=start+edit.getInt("length")
+            val before=page.getJSONArray("versions").getJSONObject(version.getInt("previous")).getString("text")
+            val after=version.getString("text")
+            AlertDialog.Builder(this).setTitle("本次修改")
+                .setMessage("原文\n"+before.substring(start,before.length-(after.length-end))+
+                    "\n\n修改后\n"+after.substring(start,end))
+                .setNegativeButton("关闭",null).setPositiveButton("撤销修改") { _,_ -> request("undo") }.show()
+        })
         if (!original) version.optJSONObject("verification")?.let { info ->
             content.addView(action("查看本次核实来源") { showSources(info) })
         }
@@ -945,8 +958,8 @@ class ReaderActivity : Activity() {
                     live?.setSpan(span,start,notes.displayOffset(at+sample.length),Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
                     article.postDelayed({ live?.removeSpan(span) },2200)
                 }
-            } else if (highlight && source != null && layout != null) {
-                val line = layout.getLineForOffset(notes.displayOffset(source.getInt("start")))
+            } else if (highlight && change != null) {
+                val line = layout.getLineForOffset(notes.displayOffset(change.getInt("start")))
                 reader.scrollTo(0,article.top + layout.getLineTop(line) - dp(90))
             } else reader.scrollTo(0,saved)
             observeArea()

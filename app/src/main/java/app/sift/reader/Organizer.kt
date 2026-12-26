@@ -141,7 +141,6 @@ internal class Organizer(
             cornerRadius=dp(9).toFloat()
             setColor(part.mark.tint)
         }
-        status()
     }
     private fun change(index:Int,kind:Mark) {
         val old=doc.parts[index].mark
@@ -151,6 +150,7 @@ internal class Organizer(
         }
         doc.set(index,if (old==kind) Mark.NORMAL else kind)
         paint(index)
+        status()
     }
     private fun palette() {
         for ((n,mark) in Mark.entries.withIndex()) {
@@ -209,6 +209,10 @@ internal class Organizer(
     private fun confirm(op:String,only:Boolean=false) {
         if ((only || op=="adopt" || op=="setSummary") && doc.count==0) { toast("请先标记保留或锁定的文字"); return }
         if (doc.parts.all { it.mark==Mark.DELETE }) { toast("至少保留一段正文"); return }
+        if (op=="tidy" && doc.parts.none { it.mark==Mark.NORMAL }) {
+            toast("没有可改写的普通文字，可直接应用标记")
+            return
+        }
         val args=JSONObject()
         val instruction=EditText(host).apply { hint="例如，合并重复论述，保留数据"; maxLines=4 }
         val title=when {
@@ -241,7 +245,7 @@ internal class Organizer(
         val top=group(true)
         even(top,"取消") { exit() }
         top.addView(label("整理文章",19).apply { gravity=Gravity.CENTER; typeface=Typeface.DEFAULT_BOLD },LinearLayout.LayoutParams(0,-2,2f))
-        undo=even(top,"撤回标记") { doc.undo()?.let { paint(it) } }
+        undo=even(top,"撤回标记") { doc.undo()?.let { paint(it); status() } }
         main.addView(top)
         for (mark in Mark.entries) even(palette,mark.label) { brush=mark; palette() }
         palette()
