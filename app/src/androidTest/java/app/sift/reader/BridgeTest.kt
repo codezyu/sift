@@ -7,6 +7,26 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class BridgeTest {
+    @Test fun combineUsesTwoPinnedSourcesAndOneWritingCall() {
+        val file=java.io.File.createTempFile("combine",".db",InstrumentationRegistry.getInstrumentation().targetContext.cacheDir)
+        try {
+            dispatch(file.path,"""{"op":"new","epoch":0,"text":"左边材料"}""")
+            dispatch(file.path,"""{"op":"new","epoch":1,"text":"右边材料"}""")
+            var calls=0
+            val result=ResearchClient(file.path) { role,payload,_ ->
+                calls++
+                check(role==Role.COMBINE && !payload.has("tools"))
+                val user=payload.getJSONArray("messages").getJSONObject(1).getString("content")
+                check(user.contains("左边材料") && user.contains("右边材料") && user.contains("找出差异"))
+                JSONObject().put("content","从两种角度看\n材料一[1]与材料二[2]")
+            }.execute(JSONObject("""{"op":"combine","question":"找出差异","taskId":"t","books":[
+                {"key":"revision:0","version":0},{"key":"revision:1","version":0}]}""")) {}
+            check(calls==1 && result.getInt("current")==1)
+            val combined=result.getJSONArray("pages").getJSONObject(2)
+            check(combined.getJSONArray("references").length()==2 && combined.getString("title")=="从两种角度看")
+        } finally { file.delete() }
+    }
+
     @Test fun illustrationsReuseTheExistingTwoModelCalls() {
         val dir = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
         val file = java.io.File.createTempFile("illustration",".db",dir)

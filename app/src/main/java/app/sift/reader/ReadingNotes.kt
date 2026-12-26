@@ -36,6 +36,11 @@ class ReadingNotes(val body:String, children:List<Pair<Int,JSONObject>>, density
     }
     private data class Insert(val index:Int,val anchor:Int,val begin:Int,val end:Int)
     private val inserts = mutableListOf<Insert>()
+    private val answers=mutableListOf<Triple<Int,IntRange,Int>>()
+    fun answerRange(a:Int,b:Int):Triple<Int,Int,Int>? {
+        val (child,range,skip)=answers.firstOrNull { a in it.second && b-1 in it.second } ?: return null
+        return Triple(child,a-range.first+skip,b-range.first+skip)
+    }
     val display: SpannableString
     init {
         val out = StringBuilder()
@@ -69,7 +74,10 @@ class ReadingNotes(val body:String, children:List<Pair<Int,JSONObject>>, density
             val question = child.optString("question")
             val answer = child.getJSONArray("versions").getJSONObject(child.getInt("head")).getString("text")
             out.append("\n\n").append(if(question.isBlank()) "关于「$focus」" else "我问　$question")
-                .append("\n").append(Journey.answer(answer)).append("   查看 ›")
+                .append("\n")
+            val shown=Journey.answer(answer)
+            answers.add(Triple(index,out.length until out.length+shown.length,answer.indexOf(shown)))
+            out.append(shown).append("   查看 ›")
             inserts.add(Insert(index,anchor,begin,out.length))
         }
         out.append(body,offset,body.length)

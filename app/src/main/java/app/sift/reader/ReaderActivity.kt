@@ -293,18 +293,31 @@ class ReaderActivity : Activity() {
         }
     }
 
+    private fun sourceBody(n:Int):String {
+        val item=pages.getJSONObject(n)
+        return item.getJSONArray("versions").getJSONObject(item.getInt("head")).getString("text")
+    }
+
     private fun request(op: String, args: JSONObject = JSONObject(), force:Boolean = false) {
+        val answerIndex=args.optInt("answerFrom",-1)
         if (!force && preview==null && op in setOf("search","summary","research")) {
             val existing = (pages.length()-1 downTo 0).firstOrNull { n ->
                 val candidate = pages.getJSONObject(n)
                 if (candidate.optBoolean("direct")!=args.optBoolean("direct")) return@firstOrNull false
                 if (op=="search") (candidate.has("evidence") || candidate.optBoolean("direct")) && !candidate.has("parent") &&
                     candidate.optString("question")==args.optString("question")
-                else candidate.optInt("parent",-1)==id && candidate.optInt("base",-1)==page.getInt("head") &&
-                    candidate.optBoolean("summary")==(op=="summary") &&
-                    candidate.optString("question")==args.optString("question") &&
-                    candidate.optString("quote")==if (args.optBoolean("whole")) version.getString("text")
-                        else version.getString("text").substring(args.getInt("start"),args.getInt("end"))
+                else {
+                    val parent=if (answerIndex>=0) answerIndex else id
+                    val content=sourceBody(parent)
+                    val start=args.optInt("start",0)
+                    candidate.optInt("parent",-1)==parent &&
+                        candidate.optInt("base",-1)==pages.getJSONObject(parent).getInt("head") &&
+                        candidate.optInt("focusStart",start)==start &&
+                        candidate.optBoolean("summary")==(op=="summary") &&
+                        candidate.optString("question")==args.optString("question") &&
+                        candidate.optString("quote")==if (args.optBoolean("whole")) content
+                            else content.substring(start,args.getInt("end"))
+                }
             }
             if (existing!=null) {
                 AlertDialog.Builder(this).setTitle("已有研究结果").setMessage("打开已有结果无需再请求模型。")
@@ -358,8 +371,10 @@ class ReaderActivity : Activity() {
             if (op=="adopt") args.put("taskLabel","采纳 · "+page.getString("title"))
             busy = false
             if (op !in setOf("search","combine") && preview == null) {
-                args.put("sourceKey",scrollKey(false).removeSuffix(":false"))
-                args.put("sourceVersion",page.getInt("head"))
+                val n=if (answerIndex>=0) answerIndex else id
+                val source=pages.getJSONObject(n)
+                args.put("sourceKey",bookKey(source,n))
+                args.put("sourceVersion",source.getInt("head"))
             }
             try {
                 ResearchWorker.queue(this,args)
@@ -718,7 +733,11 @@ class ReaderActivity : Activity() {
             article.researchPanel={ a,b,fresh ->
                 val from=notes.sourceOffset(a)
                 val to=notes.sourceOffset(b)
-                if (from>=to || notes.body.substring(from,to).isBlank()) {
+                val inAnswer=notes.answerRange(a,b)
+                if (inAnswer!=null) {
+                    val (index,first,last)=inAnswer
+                    questionPanel(JSONObject().put("answerFrom",index).put("start",first).put("end",last),article,false)
+                } else if (from>=to || notes.body.substring(from,to).isBlank()) {
                     message("请选中正文，或点开回答继续深搜")
                     null
                 } else {
@@ -990,7 +1009,8 @@ class ReaderActivity : Activity() {
 
     private fun questionPanel(range:JSONObject,article:ReadingText?,child:Boolean):View {
         val whole = range.optBoolean("whole")
-        val text = version.getString("text")
+        val answerIndex=range.optInt("answerFrom",-1)
+        val text = if (answerIndex>=0) sourceBody(answerIndex) else version.getString("text")
         val base = range.optInt("start",0) to range.optInt("end",text.length)
         var selected = base
         val form=stack().apply {
@@ -998,6 +1018,7 @@ class ReaderActivity : Activity() {
             isFocusableInTouchMode=true
         }
         fun close() { article?.clearRange(); questionDialog?.dismiss() }
+        if (answerIndex>=0) form.addView(label("追问这条回答",13,clay))
         val quote=label(if (whole) page.getString("title") else text.substring(base.first,base.second),16)
         form.addView(ScrollView(this).apply { addView(quote) },-1,dp(52))
         fun option(row:LinearLayout,name:String,click:()->Unit) {
@@ -1066,7 +1087,7 @@ class ReaderActivity : Activity() {
                 val (a,b)=selected
                 close()
                 request(if(page.optBoolean("summary")) "setSummary" else "adopt",JSONObject().put("start",a).put("end",b))
-            } else option(more,"全选") { article.selectAllText() }
+            } else if (answerIndex<0) option(more,"全选") { article.selectAllText() }
         }
         option(more,"取消") { close() }
         form.addView(more)

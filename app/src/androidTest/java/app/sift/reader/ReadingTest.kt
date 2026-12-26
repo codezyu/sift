@@ -76,6 +76,8 @@ class ReadingTest {
         val answer = visible.indexOf("我的回答")
         check(answer in 1 until visible.indexOf("下一段"))
         check(notes.childAt(answer)==7)
+        check(notes.answerRange(answer,answer+2)==Triple(7,0,2))
+        check(notes.answerRange(0,answer+1)==null)
         check(notes.sourceOffset(visible.indexOf("下一段"))==text.indexOf("下一段"))
         check(notes.sourceOffset(visible.length)==text.length)
         check(notes.sourceOffset(answer)==notes.sourceOffset(answer+3))
