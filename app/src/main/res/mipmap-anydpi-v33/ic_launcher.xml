@@ -1,5 +1,5 @@
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@color/sift_terra"/>
-    <foreground android:drawable="@drawable/sift_book"/>
-    <monochrome android:drawable="@drawable/sift_book"/>
+    <background android:drawable="@color/sift_yellow"/>
+    <foreground android:drawable="@drawable/sift_corgi"/>
+    <monochrome android:drawable="@drawable/sift_corgi_mono"/>
 </adaptive-icon>
