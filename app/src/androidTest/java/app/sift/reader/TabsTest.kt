@@ -66,6 +66,12 @@ class TabsTest {
         return null
     }
 
+    private fun findEdit(view:View):android.widget.EditText? {
+        if (view is android.widget.EditText) return view
+        if (view is ViewGroup) for (i in 0 until view.childCount) findEdit(view.getChildAt(i))?.let { return it }
+        return null
+    }
+
     @Test fun navigateAndOpenRelease() {
         ActivityScenario.launch(ReaderActivity::class.java).use { scenario ->
             val deadline = android.os.SystemClock.elapsedRealtime() + 5000
@@ -98,6 +104,12 @@ class TabsTest {
             expect("转到联网搜索",true)
             expect("联网搜索")
             expect("知乎站内搜索")
+            scenario.onActivity { host ->
+                val field=checkNotNull(findEdit(host.window.decorView))
+                field.setText("清空输入测试")
+                check(checkNotNull(find(host.window.decorView,"×")).performClick())
+                check(field.text.isEmpty())
+            }
             scenario.onActivity {
                 check(find(it.window.decorView,"配置联网与模型") == null)
                 check(find(it.window.decorView,"添加密钥") == null)

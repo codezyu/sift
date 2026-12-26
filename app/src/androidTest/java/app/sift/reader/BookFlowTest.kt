@@ -5,6 +5,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import android.widget.ListView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import app.sift.bridge.dispatch
@@ -19,6 +20,63 @@ class BookFlowTest {
         }
         return null
     }
+    @Test fun largeShelfRecyclesRowsAndRestoresTheFirstVisibleBook() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val path=context.filesDir.resolve("reading-demo.db").path
+        fun run(req:JSONObject)=JSONObject(dispatch(path,req.toString()))
+        var state=run(JSONObject().put("op","read"))
+        if (state.getJSONArray("pages").length()!=0) return
+        val refs=org.json.JSONArray()
+        val prefix="列表回归测试 "
+        try {
+            repeat(80) { i ->
+                state=run(JSONObject().put("op","new").put("text","$prefix$i\n\n正文 $i").put("epoch",state.getLong("epoch")))
+                val page=state.getJSONArray("pages").getJSONObject(i)
+                refs.put(JSONObject().put("key",bookKey(page,i)).put("version",0))
+            }
+            ActivityScenario.launch(ReaderActivity::class.java).use { screen ->
+                fun await(label:String,block:(View)->Unit) {
+                    val end=SystemClock.elapsedRealtime()+5000
+                    do {
+                        var found=false
+                        screen.onActivity { activity ->
+                            val node=find(activity.window.decorView,label) ?: return@onActivity
+                            block(node)
+                            found=true
+                        }
+                        if (found) return
+                        Thread.sleep(50)
+                    } while (SystemClock.elapsedRealtime()<end)
+                    error("Missing $label")
+                }
+                fun listOfBooks(view:View):ListView {
+                    var node=view
+                    while (node !is ListView) node=node.parent as View
+                    return node
+                }
+                await("书库") { it.performClick() }
+                await(prefix+"79") {
+                    val list=listOfBooks(it)
+                    check(list.count==80 && list.childCount in 1 until 80)
+                    android.util.Log.i("ShelfTest","visible rows="+list.childCount+", books="+list.count)
+                    list.setSelectionFromTop(40,-6)
+                }
+                await(prefix+"39") {
+                    check(listOfBooks(it).firstVisiblePosition==40)
+                    var node=it
+                    while (!node.isClickable) node=node.parent as View
+                    check(node.performClick())
+                }
+                await("‹ 返回") { it.performClick() }
+                await(prefix+"39") { check(listOfBooks(it).firstVisiblePosition==40) }
+            }
+        } finally {
+            val current=run(JSONObject().put("op","read"))
+            if (refs.length()>0) run(JSONObject().put("op","delete").put("epoch",current.getLong("epoch")).put("books",refs))
+            if (refs.length()>39) ReadingHistory(context).remove(refs.getJSONObject(39).getString("key"))
+        }
+    }
+
     @Test fun openFromShelfAndReturnWithoutSending() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val path=context.filesDir.resolve("reading-demo.db").path

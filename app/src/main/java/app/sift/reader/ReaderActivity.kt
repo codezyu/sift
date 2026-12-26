@@ -47,6 +47,7 @@ class ReaderActivity : Activity() {
     private var searchFrom = Tab.HOME
     private var reading = false
     private var query = ""
+    private var focusSearch=false
     private var filterTag: String? = null
     private var localQuery=""
     private var selecting=false
@@ -1405,7 +1406,8 @@ class ReaderActivity : Activity() {
     private val offsets = mutableMapOf<Tab,Int>()
     private fun fetchCards(list:FeedState, term:String = "") {
         if (list === feed) { refreshRecommendations(true); return }
-        if (list.loading) return
+        if (list.loading && list.term==term) return
+        list.job?.cancel()
         list.started = true
         list.loading = true
         if (list.term != term) list.items = emptyList()
@@ -1429,6 +1431,7 @@ class ReaderActivity : Activity() {
 
     private fun paintCards(list:FeedState) {
         val panel = list.container ?: return
+        if (list===results) panel.visibility=if (list.term==query.trim()) View.VISIBLE else View.GONE
         if (list===feed) {
             homeRefresh?.isRefreshing=false
             if (list.painted==list.items && list.paintedNote==list.note && list.paintedLoading==list.loading) return
@@ -1757,6 +1760,28 @@ class ReaderActivity : Activity() {
         AlertDialog.Builder(this).setTitle(title).setView(field).setNegativeButton("取消",null)
             .setPositiveButton(confirm) { _,_ -> done(field.text.toString()) }.show()
     }
+    private fun focusInput(field:EditText) {
+        field.post {
+            if (field.isAttachedToWindow && field.requestFocus())
+                getSystemService(android.view.inputmethod.InputMethodManager::class.java).showSoftInput(field,0)
+        }
+    }
+
+    private fun clearButton(field:EditText):View {
+        val button=action("×") { field.text.clear(); focusInput(field) }
+        button.contentDescription="清空搜索内容"
+        button.textSize=21f
+        button.visibility=if (field.length()>0) View.VISIBLE else View.GONE
+        field.addTextChangedListener(object:android.text.TextWatcher {
+            override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int) {}
+            override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int) {}
+            override fun afterTextChanged(s:android.text.Editable?) {
+                button.visibility=if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
+            }
+        })
+        return button
+    }
+
     private fun closeKeyboard() {
         currentFocus?.clearFocus()
         getSystemService(android.view.inputmethod.InputMethodManager::class.java)
@@ -1783,6 +1808,7 @@ class ReaderActivity : Activity() {
         tabScroll?.let { offsets[tab] = it.scrollY }; tabScroll = null
         if (next == Tab.SEARCH && tab != Tab.SEARCH) {
             searchFrom = tab
+            focusSearch=true
             offsets.remove(Tab.SEARCH)
         }
         tab = next
@@ -1894,38 +1920,52 @@ class ReaderActivity : Activity() {
             }
             Tab.LIBRARY -> showLibrary(content)
             Tab.SEARCH -> {
+                val panel=stack()
+                val submitted=query.trim()
+                val answerViews=mutableListOf<View>()
                 val field = EditText(this).apply {
                     hint = "输入你想研究的问题"
                     setText(query)
                     setSelection(text.length)
                     setTextColor(ink)
                     setHintTextColor(muted)
-                    minLines = 3
+                    minLines = 2
                     maxLines = 6
                     gravity = Gravity.TOP
                     addTextChangedListener(object : android.text.TextWatcher {
                         override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                         override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                             query = s.toString()
+                            val term=query.trim()
+                            panel.visibility=if (results.term==term) View.VISIBLE else View.GONE
+                            for (view in answerViews) view.visibility=if (submitted==term) View.VISIBLE else View.GONE
                         }
                         override fun afterTextChanged(s: android.text.Editable?) {}
                     })
                 }
-                content.addView(field)
+                val inputLine=stack(true)
+                inputLine.addView(field,LinearLayout.LayoutParams(0,-2,1f))
+                inputLine.addView(clearButton(field))
+                content.addView(inputLine)
+                if (focusSearch) {
+                    focusSearch=false
+                    focusInput(field)
+                }
                 content.addView(primary("联网搜索") {
                     if (query.isBlank()) field.error = "请先输入问题"
                     else request("search",JSONObject().put("question",query.trim()))
                 })
-                content.addView(action("直接解答 · 不检索网页") {
+                val alternatives=stack(true)
+                alternatives.addView(action("直接解答 · 不联网") {
                     if (query.isBlank()) field.error = "请先输入问题"
                     else request("search",JSONObject().put("question",query.trim()).put("direct",true))
-                })
-                content.addView(action("知乎站内搜索") {
+                },LinearLayout.LayoutParams(0,-2,1f))
+                alternatives.addView(action("知乎站内搜索") {
                     if (query.isBlank()) field.error = "请先输入问题"
                     else { closeKeyboard(); fetchCards(results,query.trim()) }
-                })
+                },LinearLayout.LayoutParams(0,-2,1f))
+                content.addView(alternatives)
                 notice(content)
-                val panel = stack()
                 results.container = panel
                 content.addView(panel)
                 if (results.started) paintCards(results)
@@ -1935,8 +1975,10 @@ class ReaderActivity : Activity() {
                 }
                 val match=history.firstOrNull { query.isNotBlank() && pages.getJSONObject(it).optString("question")==query.trim() }
                 if (match!=null) {
+                    val start=content.childCount
                     section("问题回答")
                     row(pages.getJSONObject(match).getString("title"),Journey.answer(sourceBody(match))) { open(match) }
+                    for (i in start until content.childCount) answerViews.add(content.getChildAt(i))
                 }
                 val recent=history.filter { it!=match }
                 if (recent.isNotEmpty()) section("最近搜索")
@@ -2278,15 +2320,13 @@ class ReaderActivity : Activity() {
                 })
             }
             line.addView(field,LinearLayout.LayoutParams(0,-2,1f))
+            line.addView(clearButton(field))
             line.addView(action("收起") { closeLibrarySearch() })
             content.addView(line)
             content.addView(action("转到联网搜索") { query=field.text.toString(); switchTab(Tab.SEARCH) })
             if (focusShelfSearch) {
                 focusShelfSearch=false
-                field.post {
-                    if (field.isAttachedToWindow && field.requestFocus())
-                        getSystemService(android.view.inputmethod.InputMethodManager::class.java).showSoftInput(field,0)
-                }
+                focusInput(field)
             }
         }
         notice(content)
