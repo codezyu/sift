@@ -1411,7 +1411,7 @@ class ReaderActivity : Activity() {
                     cornerRadius = dp(12).toFloat()
                 }
                 isFocusable = true
-                setOnClickListener { if (z!=null) readZhihu(z,prepared=item.article) else item.web?.let { readSource(it) } }
+                setOnClickListener { if (z!=null) readZhihu(z,prepared=item.article) else item.web?.let { readSource(it,item.article) } }
             }
             if (item.ad && z!=null) card.addView(label("广告软文 · AI 判断",13,clay))
             card.addView(label(item.title,19).apply { typeface = Typeface.DEFAULT_BOLD })
@@ -1533,33 +1533,44 @@ class ReaderActivity : Activity() {
     }
 
     private var returnToSource = false
-    private fun readSource(entry:JSONObject) {
+    private fun readSource(entry:JSONObject,prepared:JSONObject?=null) {
         if (busy || opening?.isActive==true) return
         val url = entry.getString("url")
         val saved = (0 until pages.length()).firstOrNull {
             pages.getJSONObject(it).optJSONObject("origin")?.optString("key")=="web:$url"
         }
         if (saved!=null) { open(saved); return }
+        fun display(data:JSONObject) {
+            savePosition()
+            tabScroll?.let { offsets[tab]=it.scrollY }
+            returnToSource=reading
+            preview=data
+            original=false
+            reading=true
+            render()
+        }
+        if (prepared!=null) { display(prepared); return }
         val dialog = AlertDialog.Builder(this).setMessage("正在读取原始网页…")
             .setNegativeButton("取消") { _,_ -> opening?.cancel() }.setCancelable(false).show()
         opening = scope.launch {
-            try {
-                val data = withContext(Dispatchers.IO) { WebSource.load(entry) }
-                savePosition()
-                returnToSource = reading
-                preview = data
-                original = false
-                reading = true
-                render()
+            val data=try {
+                withContext(Dispatchers.IO) { WebSource.load(entry) }
             } catch (e:CancellationException) { throw e }
-            catch (_:Exception) {
-                AlertDialog.Builder(this@ReaderActivity).setTitle("无法提取网页正文")
-                    .setMessage(entry.optString("snippet").ifBlank { "仅有来源链接" })
+            catch (e:Exception) {
+                val reason=when (e) {
+                    is ReaderError -> e.explanation
+                    is java.io.IOException -> "未能连接原站，请检查网络后重试"
+                    else -> "暂时无法解析原站内容"
+                }
+                AlertDialog.Builder(this@ReaderActivity).setTitle("暂时无法读取原文")
+                    .setMessage(reason)
                     .setPositiveButton("打开原始网页") { _,_ ->
                         try { startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url))) }
                         catch (_:Exception) { message("无法打开链接") }
-                    }.setNegativeButton("关闭",null).show()
+                    }.setNeutralButton("重试") { _,_ -> readSource(entry) }.setNegativeButton("关闭",null).show()
+                return@launch
             } finally { dialog.dismiss() }
+            display(data)
         }
     }
 

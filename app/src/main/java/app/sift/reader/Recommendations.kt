@@ -72,6 +72,19 @@ fun topicItems(reply:JSONObject):List<FeedEntry> {
     }.distinctBy { it.url }.sortedByDescending { it.summary.isNotBlank() }.take(15)
 }
 
+internal suspend fun readableTopics(items:List<FeedEntry>,load:suspend (JSONObject)->JSONObject):List<FeedEntry> =
+    coroutineScope {
+        items.map { item ->
+            async {
+                val link=item.web ?: return@async null
+                try {
+                    item.copy(article=load(link))
+                } catch (e:CancellationException) { throw e }
+                catch (_:Exception) { null }
+            }
+        }.awaitAll().filterNotNull()
+    }
+
 fun rankZhihu(cards:List<FeedEntry>, raw:String):List<FeedEntry> {
     val byKey=jsonResults(raw).associateBy { it.optString("id") }
     return cards.map { item ->
@@ -101,16 +114,18 @@ class Recommendations(private val context:Context) {
             .remove("note:$source").remove("login:$source").remove("seen:$source").apply()
         work.cancelUniqueWork(source)
         queue.discardBefore(source,revision(source))
+        if (source==TOPICS) queue.discardBefore(LEGACY_TOPICS,revision(source))
         File(context.cacheDir,"$source.json").delete()
     }
     fun enqueue(source:String,force:Boolean=false) {
         if (!enabled(source)) return
-        if (!force && prefs.contains("date:$source") &&
-            (!prefs.getBoolean("daily",true) || prefs.getString("date:$source",null)==today())) return
+        val reuse=!force && prefs.contains("date:$source") &&
+            (!prefs.getBoolean("daily",true) || prefs.getString("date:$source",null)==today())
+        if (reuse && (source!=TOPICS || prefs.getBoolean("topicsChecked",false))) return
         val request=OneTimeWorkRequestBuilder<FeedWorker>()
             .addTag(ResearchWorker.TAG).addTag("op:$source")
             .addTag("label:"+if (source==ZHIHU) "知乎推荐" else "主题推荐")
-            .setInputData(workDataOf("source" to source,"revision" to revision(source)))
+            .setInputData(workDataOf("source" to source,"revision" to revision(source),"reuse" to reuse))
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
         work.enqueueUniqueWork(source,ExistingWorkPolicy.KEEP,request)
     }
@@ -138,7 +153,12 @@ class Recommendations(private val context:Context) {
             queue.discardBefore(source,revision(source))
             return
         }
-        prefs.edit().putString("date:$source",today()).putString("note:$source",note).putBoolean("login:$source",login).apply()
+        val edit=prefs.edit().putString("date:$source",today()).putString("note:$source",note).putBoolean("login:$source",login)
+        if (source==TOPICS) {
+            edit.putBoolean("topicsChecked",true)
+            queue.discardBefore(LEGACY_TOPICS,rev+1)
+        }
+        edit.apply()
     }
 }
 
@@ -213,14 +233,29 @@ class FeedWorker(ctx:Context,params:WorkerParameters):CoroutineWorker(ctx,params
         val seen=ReadingHistory(applicationContext).list().map { feedIdentity(it.optString("key")) }.toSet()
         try {
             val (entries,note) = if (source==ZHIHU) zhihu(seen) else {
-                setProgress(workDataOf("phase" to "按兴趣主题联网检索"))
+                val reuse=inputData.getBoolean("reuse",false)
                 val topics=rec.prefs.getString("topics","").orEmpty()
                 if (topics.isBlank()) throw ReaderError("请先填写推荐主题")
-                val system=PromptSettings.text(applicationContext,"topics")+
-                    " 仅输出 JSON 数组，每项包含实际来源 url 和一句话 summary。"
-                val response=model(Role.TOPICS,system,"日期 "+LocalDate.now()+"，主题 "+topics)
-                val items=topicItems(response).filterNot { feedIdentity(it.key) in seen || rec.queue.known(source,revision,it.key) }
-                items to if (items.isEmpty()) "主题暂无新来源" else ""
+                val candidates=if (reuse) {
+                    rec.queue.pending(LEGACY_TOPICS,revision,seen,false,15)
+                } else {
+                    setProgress(workDataOf("phase" to "按兴趣主题联网检索"))
+                    val system=PromptSettings.text(applicationContext,"topics")+
+                        " 仅输出 JSON 数组，每项包含实际来源 url 和一句话 summary。"
+                    topicItems(model(Role.TOPICS,system,"日期 "+LocalDate.now()+"，主题 "+topics))
+                }
+                val items=candidates.distinctBy { feedIdentity(it.key) }.filterNot {
+                    feedIdentity(it.key) in seen || rec.queue.known(source,revision,it.key)
+                }
+                setProgress(workDataOf("phase" to "读取主题推荐原文"))
+                val readable=readableTopics(items) { link ->
+                    TaskCapacity.run(applicationContext,true) { WebSource.load(link) }
+                }
+                readable to when {
+                    items.isEmpty() -> "主题暂无新来源"
+                    readable.isEmpty() -> "本批主题链接暂时没有可读取的正文"
+                    else -> ""
+                }
             }
             currentCoroutineContext().ensureActive()
             rec.store(source,revision,entries,note)

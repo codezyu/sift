@@ -26,7 +26,7 @@ object RecommendationSettings {
         group.check(radios[rec.prefs.getInt("ads",1)].id)
         form.addView(group)
         form.addView(TextView(host).apply {
-            text="主题推荐会把兴趣主题一起发送至 DeepSeek 联网检索。广告筛选仅向 OpenCode Go 批量发送知乎标题及正文片段。模型请求可能计费。手动刷新会请求已启用的来源。"
+            text="主题推荐会把兴趣主题一起发送至 DeepSeek 联网检索，并在后台读取、缓存可用的网页正文。广告筛选仅向 OpenCode Go 批量发送知乎标题及正文片段。模型请求可能计费。手动刷新会请求已启用的来源。"
         })
         val dialog=AlertDialog.Builder(host).setTitle("推荐管理").setView(ScrollView(host).apply { addView(form) })
             .setNegativeButton("取消",null).setPositiveButton("保存",null).show()

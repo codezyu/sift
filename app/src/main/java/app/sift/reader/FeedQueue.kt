@@ -13,6 +13,7 @@ import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
 internal const val FEED_BATCH = 8
+internal const val LEGACY_TOPICS = "topicLinks"
 
 // A Zhihu link found through web search represents the same item as a native card.
 internal fun feedIdentity(key:String):String {
@@ -43,7 +44,7 @@ internal fun cardVisible(view:View):Boolean {
     return view.getGlobalVisibleRect(rect) && !rect.isEmpty
 }
 
-internal class FeedQueue(context:Context,name:String?):SQLiteOpenHelper(context,name,null,1) {
+internal class FeedQueue(context:Context,name:String?):SQLiteOpenHelper(context,name,null,2) {
     companion object {
         @Volatile private var instance:FeedQueue?=null
         fun get(context:Context):FeedQueue = instance ?: synchronized(this) {
@@ -60,7 +61,10 @@ internal class FeedQueue(context:Context,name:String?):SQLiteOpenHelper(context,
         db.execSQL("CREATE TABLE shown(k TEXT PRIMARY KEY)")
         db.execSQL("CREATE INDEX pending_key ON pending(k)")
     }
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        // Old topic rows contain only links. Keep them out of the feed until verified.
+        if (oldVersion<2) db.execSQL("UPDATE pending SET source=? WHERE source=?",arrayOf(LEGACY_TOPICS,TOPICS))
+    }
 
     private fun write(block:(SQLiteDatabase)->Unit) {
         val db=writableDatabase
@@ -84,12 +88,12 @@ internal class FeedQueue(context:Context,name:String?):SQLiteOpenHelper(context,
         }
     }
 
-    fun pending(source:String,rev:Int,exclude:Set<String>,hideAds:Boolean):List<FeedEntry> {
+    fun pending(source:String,rev:Int,exclude:Set<String>,hideAds:Boolean,limit:Int=FEED_BATCH):List<FeedEntry> {
         val result=mutableListOf<FeedEntry>()
         readableDatabase.rawQuery(
             "SELECT k,payload FROM pending WHERE source=? AND rev=? AND ad<=? ORDER BY ad,seq",
             arrayOf(source,rev.toString(),if (hideAds) "0" else "1")).use { cursor ->
-            while (result.size<FEED_BATCH && cursor.moveToNext()) {
+            while (result.size<limit && cursor.moveToNext()) {
                 val k=cursor.getString(0)
                 if (k !in consuming && k !in exclude) result.add(FeedEntry.decode(JSONObject(cursor.getString(1))))
             }
