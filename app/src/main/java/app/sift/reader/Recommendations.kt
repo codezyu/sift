@@ -47,7 +47,7 @@ fun mixedFeed(zhihu:List<FeedEntry>,web:List<FeedEntry>,hide:Boolean):List<FeedE
         web.getOrNull(i)?.let { merged.add(it) }
     }
     return merged.filterNot { hide && it.ad && it.zhihu!=null }.sortedBy { it.zhihu!=null && it.ad }
-        .distinctBy { it.url.substringBefore('#').trimEnd('/') }
+        .distinctBy { feedIdentity(it.key) }
 }
 
 private fun rows(data:JSONArray?)=(0 until (data?.length() ?: 0)).mapNotNull { data?.optJSONObject(it) }
@@ -89,7 +89,7 @@ internal suspend fun readableCard(card: ZhihuCard, load:suspend (String)->JSONOb
 class Recommendations(private val context:Context) {
     val prefs=context.getSharedPreferences("recommendations",Context.MODE_PRIVATE)
     private val work=WorkManager.getInstance(context)
-    private fun cache(source:String)=File(context.cacheDir,"$source.json")
+    internal val queue=FeedQueue.get(context)
     fun enabled(source:String)=prefs.getBoolean(source,source==ZHIHU)
     private fun today()=LocalDate.now().toString()
     fun shouldUpdate():Boolean = prefs.getBoolean("daily",true) && listOf(ZHIHU,TOPICS).any {
@@ -100,11 +100,12 @@ class Recommendations(private val context:Context) {
         prefs.edit().putInt("revision:$source",revision(source)+1).remove("date:$source")
             .remove("note:$source").remove("seen:$source").apply()
         work.cancelUniqueWork(source)
-        cache(source).delete()
+        queue.discardBefore(source,revision(source))
+        File(context.cacheDir,"$source.json").delete()
     }
     fun enqueue(source:String,force:Boolean=false) {
         if (!enabled(source)) return
-        if (!force && cache(source).exists() &&
+        if (!force && prefs.contains("date:$source") &&
             (!prefs.getBoolean("daily",true) || prefs.getString("date:$source",null)==today())) return
         val request=OneTimeWorkRequestBuilder<FeedWorker>()
             .addTag(ResearchWorker.TAG).addTag("op:$source")
@@ -123,20 +124,21 @@ class Recommendations(private val context:Context) {
             .setInitialDelay(12,TimeUnit.HOURS).build()
         work.enqueueUniquePeriodicWork("feed-daily",ExistingPeriodicWorkPolicy.KEEP,tick)
     }
-    fun read(source:String):List<FeedEntry> {
-        if (!enabled(source)) return emptyList()
-        return runCatching { rows(JSONArray(cache(source).readText())).map(FeedEntry::decode) }.getOrDefault(emptyList())
+    fun batch(excluded:Set<String>):List<FeedEntry> {
+        val hide=prefs.getInt("ads",1)==2
+        val keys=excluded.mapTo(mutableSetOf(),::feedIdentity)
+        fun read(source:String)=if (!enabled(source)) emptyList() else
+            queue.pending(source,revision(source),keys,hide && source==ZHIHU)
+        return mixedFeed(read(ZHIHU),read(TOPICS),hide).take(FEED_BATCH)
     }
     fun store(source:String,rev:Int,entries:List<FeedEntry>,note:String) {
         if (rev!=revision(source) || !enabled(source)) return
-        val file=cache(source)
-        val tmp=File(file.parentFile,file.name+".tmp")
-        tmp.writeText(JSONArray(entries.map { it.json() }).toString())
-        if (rev!=revision(source)) { tmp.delete(); return }
-        check(tmp.renameTo(file))
-        val seen=(prefs.getStringSet("seen:$source",emptySet()).orEmpty().toList()+entries.map { it.key }).takeLast(500)
-        prefs.edit().putString("date:$source",today()).putString("note:$source",note)
-            .putStringSet("seen:$source",seen.toSet()).apply()
+        queue.append(source,rev,entries)
+        if (rev!=revision(source)) {
+            queue.discardBefore(source,revision(source))
+            return
+        }
+        prefs.edit().putString("date:$source",today()).putString("note:$source",note).apply()
     }
 }
 
@@ -170,7 +172,9 @@ class FeedWorker(ctx:Context,params:WorkerParameters):CoroutineWorker(ctx,params
     }
 
     private suspend fun zhihu(excluded:Set<String>):Pair<List<FeedEntry>,String> {
-        val candidates=ZhihuFeed.cards(fetch(ZhihuFeed.RECOMMEND)).filterNot { it.key in excluded }
+        val candidates=ZhihuFeed.cards(fetch(ZhihuFeed.RECOMMEND)).filterNot {
+            it.key in excluded || rec.queue.known(source,revision,it.key)
+        }
         val cards=mutableListOf<FeedEntry>()
         for ((n,card) in candidates.withIndex()) {
             currentCoroutineContext().ensureActive()
@@ -206,8 +210,7 @@ class FeedWorker(ctx:Context,params:WorkerParameters):CoroutineWorker(ctx,params
     override suspend fun doWork():Result = withContext(Dispatchers.IO) {
         if (revision!=rec.revision(source) || !rec.enabled(source)) return@withContext Result.success()
         if (runAttemptCount>0) return@withContext Result.failure(workDataOf("error" to "推荐更新曾中断，请手动重试。"))
-        val seen=rec.prefs.getStringSet("seen:$source",emptySet()).orEmpty()+
-            ReadingHistory(applicationContext).list().map { it.optString("key") }
+        val seen=ReadingHistory(applicationContext).list().map { feedIdentity(it.optString("key")) }.toSet()
         try {
             val (entries,note) = if (source==ZHIHU) zhihu(seen) else {
                 setProgress(workDataOf("phase" to "按兴趣主题联网检索"))
@@ -216,12 +219,11 @@ class FeedWorker(ctx:Context,params:WorkerParameters):CoroutineWorker(ctx,params
                 val system=PromptSettings.text(applicationContext,"topics")+
                     " 仅输出 JSON 数组，每项包含实际来源 url 和一句话 summary。"
                 val response=model(Role.TOPICS,system,"日期 "+LocalDate.now()+"，主题 "+topics)
-                val items=topicItems(response).filterNot { it.key in seen }
+                val items=topicItems(response).filterNot { feedIdentity(it.key) in seen || rec.queue.known(source,revision,it.key) }
                 items to if (items.isEmpty()) "主题暂无新来源" else ""
             }
             currentCoroutineContext().ensureActive()
-            val keep = if (entries.isEmpty() && rec.prefs.getString("date:$source",null)==LocalDate.now().toString()) rec.read(source) else entries
-            rec.store(source,revision,keep,note)
+            rec.store(source,revision,entries,note)
             Result.success()
         } catch (e:CancellationException) { throw e }
         catch (e:LoginNeeded) {

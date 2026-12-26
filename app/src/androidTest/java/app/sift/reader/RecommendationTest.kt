@@ -6,6 +6,29 @@ import org.junit.Test
 import kotlinx.coroutines.*
 
 class RecommendationTest {
+    @Test fun queuedIsNotShownAndDisplayedItemsStayOutAcrossRestarts() {
+        val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+        val name="feed-test-"+java.util.UUID.randomUUID()+".db"
+        val first=FeedEntry(zhihu=card("1"))
+        val second=FeedEntry(zhihu=card("2"))
+        val alias=FeedEntry(web=JSONObject().put("title","文章").put("url","https://zhuanlan.zhihu.com/p/1?utm_source=test"))
+        try {
+            FeedQueue(ctx,name).use { queue ->
+                queue.append(ZHIHU,0,listOf(first,second))
+                queue.append(TOPICS,0,listOf(alias))
+                check(queue.pending(ZHIHU,0,emptySet(),false).size==2)
+                queue.consume(listOf(first.key))
+            }
+            FeedQueue(ctx,name).use { queue ->
+                queue.append(ZHIHU,0,listOf(first,second,FeedEntry(zhihu=card("3"))))
+                queue.append(TOPICS,0,listOf(alias))
+                check(queue.pending(ZHIHU,0,emptySet(),false).map { it.key }==listOf(second.key,card("3").key))
+                check(queue.pending(TOPICS,0,emptySet(),false).isEmpty())
+                check(queue.known(TOPICS,1,alias.key))
+            }
+        } finally { ctx.deleteDatabase(name) }
+    }
+
     private fun card(id:String) = ZhihuCard("article",id,"标题$id","作者","摘录",null,"",1)
     @Test fun unreadableDetailsAreExcluded() = runBlocking {
         val result = runCatching { readableCard(card("1")) { throw ReaderError("403") } }

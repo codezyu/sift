@@ -110,6 +110,7 @@ class ReaderActivity : Activity() {
         super.onStart()
         jobs.observeForever(observer)
         if (feed.started && !reading && tab==Tab.HOME && recommendations.shouldUpdate()) refreshRecommendations(false)
+        feed.container?.post { markVisibleCards() }
     }
     override fun onStop() {
         jobs.removeObserver(observer)
@@ -380,6 +381,7 @@ class ReaderActivity : Activity() {
             return
         }
         tabScroll = null
+        unseenViews.clear()
         feed.container = null; results.container = null
         history.record(page,if (preview==null) id else -1)
         val child = page.has("parent")
@@ -721,33 +723,68 @@ class ReaderActivity : Activity() {
     private var feedRead:Job? = null
     private var lastFeedStatus = ""
     private fun WorkInfo.feedSource()=sources.firstOrNull { "op:$it" in tags }
-    private fun displayRecommendations() {
+    private val unseenViews = mutableMapOf<View,String>()
+    private fun markVisibleCards() {
+        if (reading || tab!=Tab.HOME || unseenViews.isEmpty()) return
+        val keys=mutableListOf<String>()
+        val iter=unseenViews.iterator()
+        while (iter.hasNext()) {
+            val (card,key)=iter.next()
+            if (cardVisible(card)) {
+                keys.add(key)
+                iter.remove()
+            }
+        }
+        if (keys.isNotEmpty()) recommendations.queue.markVisible(keys)
+    }
+    override fun onWindowFocusChanged(hasFocus:Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) feed.container?.post { markVisibleCards() }
+    }
+
+    private fun displayRecommendations(reset:Boolean=false, refill:Boolean=false) {
+        val panel=feed.container ?: return
+        if (reset) {
+            markVisibleCards()
+            feed.items=emptyList()
+            offsets[Tab.HOME]=0
+            tabScroll?.scrollTo(0,0)
+        }
         feedRead?.cancel()
         feedRead = scope.launch {
             val prefs=recommendations.prefs
             val excluded=(0 until pages.length()).mapNotNull { pages.getJSONObject(it).optJSONObject("origin")?.optString("key") }.toSet()
-            feed.items = withContext(Dispatchers.IO) {
+            val pending=withContext(Dispatchers.IO) {
                 val read=history.list().map { it.optString("key") }.toSet()
-                mixedFeed(recommendations.read(ZHIHU),recommendations.read(TOPICS),prefs.getInt("ads",1)==2)
-                    .filterNot { it.key in excluded || it.key in read }
+                recommendations.batch(excluded+read)
             }
+            if (panel!==feed.container) return@launch
+            // Keep the current screen stable while other sources finish. On the
+            // next visit only rows which have never entered the viewport remain.
             val enabled=sources.filter { recommendations.enabled(it) }
+            val oneSource = pending.all { it.zhihu==null } || pending.all { it.zhihu!=null }
+            val slots = if (enabled.size==2 && feed.loading && oneSource) FEED_BATCH/2 else FEED_BATCH
+            feed.items=(feed.items+pending).distinctBy { feedIdentity(it.key) }.take(maxOf(feed.items.size,slots))
             val notes = enabled.mapNotNull { prefs.getString("note:$it",null) }.filter { it.isNotBlank() }
             feed.note = when {
                 enabled.isEmpty() -> "在设置 → 推荐管理中选择信息源。"
                 feed.loading -> "后台更新中，可继续阅读"
-                notes.isNotEmpty() -> notes.joinToString("\n")
+                feed.items.isEmpty() && notes.isNotEmpty() -> notes.joinToString("
+")
                 feed.items.isEmpty() -> "暂无新内容"
                 else -> ""
             }
             paintCards(feed)
+            if (refill && pending.size<FEED_BATCH) {
+                for (source in enabled) recommendations.enqueue(source,true)
+            }
         }
     }
     private fun refreshRecommendations(force:Boolean) {
         feed.started=true
         recommendations.schedule()
-        for (source in sources) recommendations.enqueue(source,force)
-        displayRecommendations()
+        if (!force) for (source in sources) recommendations.enqueue(source,false)
+        displayRecommendations(reset=force,refill=force)
     }
     private val feed = FeedState()
     private val results = FeedState()
@@ -790,6 +827,7 @@ class ReaderActivity : Activity() {
 
     private fun paintCards(list:FeedState) {
         val panel = list.container ?: return
+        if (list===feed) unseenViews.clear()
         panel.removeAllViews()
         val bar = stack(true)
         if (list === feed) bar.addView(label("发现",16,clay),LinearLayout.LayoutParams(0,-2,1f))
@@ -839,6 +877,11 @@ class ReaderActivity : Activity() {
             })
             card.addView(byline)
             panel.addView(card,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(12) })
+            if (list===feed) unseenViews[card]=feedIdentity(item.key)
+        }
+        if (list===feed) {
+            if (!list.loading && list.items.isNotEmpty()) panel.addView(action("换一批") { refreshRecommendations(true) })
+            panel.post { markVisibleCards() }
         }
     }
     private fun savedIndex(item:ZhihuCard) = (0 until pages.length()).firstOrNull {
@@ -1077,6 +1120,7 @@ class ReaderActivity : Activity() {
             content.addView(rule(),-1,1)
         }
         tabScroll = body
+        unseenViews.clear()
         feed.container = null
         results.container = null
         when (tab) {
@@ -1088,6 +1132,10 @@ class ReaderActivity : Activity() {
                 }
                 val panel = stack()
                 feed.container = panel
+                feed.items=emptyList()
+                offsets[Tab.HOME]=0
+                body.setOnScrollChangeListener { _,_,_,_,_ -> markVisibleCards() }
+                panel.addOnLayoutChangeListener { _,_,_,_,_,_,_,_,_ -> markVisibleCards() }
                 content.addView(panel)
                 if (feed.started && !recommendations.shouldUpdate()) displayRecommendations() else refreshRecommendations(false)
             }
