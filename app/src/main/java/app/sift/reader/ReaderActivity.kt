@@ -965,9 +965,11 @@ class ReaderActivity : Activity() {
                 else controls(!toolsVisible)
             }
         }
-        if (imageData?.has("images")==true || imageData?.has("figures")==true) {
+        if (imageData!=null && ((imageData.optJSONArray("images")?.length() ?: 0)>0 ||
+                (imageData.optJSONArray("figures")?.length() ?: 0)>0)) {
             content.clipToPadding=false
             article.setArticleGutter(gutter,options.spacing)
+            imageData.optJSONArray("imageSizes")?.let { article.reserveImageSpace(notes,it) }
             content.addView(article,LinearLayout.LayoutParams(-1,-2).apply {
                 leftMargin=-gutter
                 rightMargin=-gutter
@@ -1169,7 +1171,8 @@ class ReaderActivity : Activity() {
                 val offset = notes.body.indexOf(marker)
                 if (offset < 0) continue
                 val start = notes.displayOffset(offset)
-                if (spans.getSpans(start,start+marker.length,ImageSpan::class.java).isNotEmpty()) continue
+                val existing=spans.getSpans(start,start+marker.length,ImageSpan::class.java).firstOrNull()
+                if (existing!=null && existing !is WaitingPicture) continue
                 val urls = mutableListOf(figure?.getString("image") ?: images.optString(i))
                 val extras = origin.optJSONArray("alternatives")?.optJSONArray(i)
                 if (extras != null) for (n in 0 until extras.length()) urls.add(extras.optString(n))
@@ -1190,6 +1193,7 @@ class ReaderActivity : Activity() {
                     val anchor=if (track) layout.getLineStart(layout.getLineForVertical(reader!!.scrollY-view.top-view.totalPaddingTop)) else 0
                     val oldY=if (track) layout.getLineTop(layout.getLineForOffset(anchor)) else 0
                     val oldScroll=reader?.scrollY
+                    if (existing!=null) spans.removeSpan(existing)
                     view.insertPicture(span,start,start+marker.length)
                     if (track && start<anchor) view.post {
                         if (view===activeText && reader!!.scrollY==oldScroll && view.layout!=null) {
@@ -1199,7 +1203,10 @@ class ReaderActivity : Activity() {
                     success = true
                     break
                 }
-                if (!success) retry.visibility = View.VISIBLE
+                if (!success) {
+                    if (existing!=null) spans.removeSpan(existing)
+                    retry.visibility=View.VISIBLE
+                }
             }
         }
     }

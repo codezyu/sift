@@ -26,8 +26,13 @@ class FigureTest {
     @Test fun fullWidthImageKeepsTextGuttersAndBothEdgesAreTappable() {
         ActivityScenario.launch(ReaderActivity::class.java).use { screen ->
             screen.onActivity { host ->
+                val card=ZhihuCard("article","89","测试","作者","",null,"",0)
+                val html="""<p>图前文字</p><img src="https://pic.zhimg.com/a.png" width="12" height="12"
+                    data-rawwidth="400" data-rawheight="300"><p>图后文字</p>"""
+                val articleData=ZhihuFeed.article(card,JSONObject().put("id","89").put("content",html))
                 val marker="〔图 1〕"
-                val body="图前文字\n\n$marker\n\n图后文字"
+                val body=articleData.getString("text")
+                val notes=ReadingNotes(body,emptyList(),host.resources.displayMetrics.density)
                 val gutter=50
                 val width=640
                 val column=width-2*gutter
@@ -36,6 +41,7 @@ class FigureTest {
                     includeFontPadding=false
                     setText(body,TextView.BufferType.SPANNABLE)
                     setArticleGutter(gutter,1.85f)
+                    reserveImageSpace(notes,articleData.getJSONObject("origin").getJSONArray("imageSizes"))
                 }
                 val page=LinearLayout(host).apply {
                     orientation=LinearLayout.VERTICAL
@@ -49,10 +55,20 @@ class FigureTest {
                 val src=Bitmap.createBitmap(40,30,Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }
                 val pic=ArticlePicture(BitmapDrawable(host.resources,src),"https://pic.zhimg.com/a.png",width,column)
                 val start=body.indexOf(marker)
+                fun layoutPage() {
+                    page.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
+                    page.layout(0,0,width,page.measuredHeight)
+                }
+                layoutPage()
+                val spans=article.text as Spannable
+                val waiting=spans.getSpans(start,start+marker.length,WaitingPicture::class.java).single()
+                check(waiting.drawable.bounds.height()==480)
+                val reserved=page.height
+                spans.removeSpan(waiting)
                 article.insertPicture(pic,start,start+marker.length)
-                page.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
-                page.layout(0,0,width,page.measuredHeight)
+                layoutPage()
+                check(page.height==reserved)
                 check(article.width==width && article.layout.width==column && article.totalPaddingLeft==gutter)
                 val layout=article.layout
                 val line=layout.getLineForOffset(start)

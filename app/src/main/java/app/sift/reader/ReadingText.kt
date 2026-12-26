@@ -29,6 +29,7 @@ internal class ReadingText(context: Context) : TextView(context) {
     private val highlight = Path()
     private val visibleArea=Rect()
     private var hasPictures=false
+    private var reservePictures:((Int)->Unit)?=null
     private var leftEdge = -1
     private var rightEdge = -1
     private var downX = 0f
@@ -174,6 +175,31 @@ if (adopt!=null) "采纳选中" else null,"复制","全选")
         setLineSpacing((metrics.descent-metrics.ascent)*(spacing-1f),1f)
     }
 
+    fun reserveImageSpace(notes:ReadingNotes,sizes:org.json.JSONArray) {
+        if (sizes.length()==0) return
+        reservePictures={ width ->
+            val column=width-totalPaddingLeft-totalPaddingRight
+            for (i in 0 until sizes.length()) {
+                val size=sizes.optJSONArray(i) ?: continue
+                val marker="〔图 "+(i+1)+"〕"
+                val offset=notes.body.indexOf(marker)
+                if (offset<0) continue
+                val start=notes.displayOffset(offset)
+                insertPicture(WaitingPicture(width,column,size.getInt(0),size.getInt(1)),start,start+marker.length)
+            }
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec:Int,heightMeasureSpec:Int) {
+        val width=MeasureSpec.getSize(widthMeasureSpec)
+        if (width>totalPaddingLeft+totalPaddingRight) {
+            val reserve=reservePictures
+            reservePictures=null
+            reserve?.invoke(width)
+        }
+        super.onMeasure(widthMeasureSpec,heightMeasureSpec)
+    }
+
     fun insertPicture(picture:ArticlePicture,start:Int,end:Int) {
         hasPictures=true
         (text as android.text.Spannable).setSpan(picture,start,end,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -187,7 +213,7 @@ if (adopt!=null) "采纳选中" else null,"复制","全选")
         val line=lines.getLineForVertical(local.toInt())
         val top=lines.getLineTop(line)
         return content.getSpans(lines.getLineStart(line),lines.getLineEnd(line),ArticlePicture::class.java)
-            .firstOrNull { local>=top && local<top+it.drawable.bounds.height() }
+            .firstOrNull { it !is WaitingPicture && local>=top && local<top+it.drawable.bounds.height() }
     }
 
     private fun drawPictures(canvas:Canvas) {

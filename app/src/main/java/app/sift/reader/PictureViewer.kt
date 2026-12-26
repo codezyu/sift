@@ -17,10 +17,11 @@ import coil.imageLoader
 
 // Keep the marker in the same text layout for selection and scroll anchors. ReadingText
 // draws the image after TextView restores its canvas, outside the text padding.
-internal open class ArticlePicture(drawable:Drawable,image:String,width:Int,private val column:Int) :
+internal open class ArticlePicture(drawable:Drawable,image:String,width:Int,private val column:Int,
+                                   originalWidth:Int=drawable.intrinsicWidth,originalHeight:Int=drawable.intrinsicHeight) :
     ImageSpan(drawable,image) {
     init {
-        val height=(width.toDouble()*drawable.intrinsicHeight/drawable.intrinsicWidth.coerceAtLeast(1))
+        val height=(width.toDouble()*originalHeight/originalWidth.coerceAtLeast(1))
             .roundToInt().coerceAtLeast(1)
         drawable.setBounds(0,0,width,height)
     }
@@ -34,6 +35,9 @@ internal open class ArticlePicture(drawable:Drawable,image:String,width:Int,priv
         // Reserved here, painted once in the full-width pass.
     }
 }
+
+internal class WaitingPicture(width:Int,column:Int,w:Int,h:Int) :
+    ArticlePicture(android.graphics.drawable.ColorDrawable(Color.rgb(240,236,228)),"",width,column,w,h)
 
 internal class ResearchPicture(drawable:Drawable,image:String,val pageUrl:String,width:Int,column:Int) :
     ArticlePicture(drawable,image,width,column)

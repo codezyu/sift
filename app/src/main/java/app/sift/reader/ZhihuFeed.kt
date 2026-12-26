@@ -106,11 +106,18 @@ object ZhihuFeed {
         }
         val images = JSONArray()
         val alternatives = JSONArray()
+        val sizes=JSONArray()
         for (img in body.select("img")) {
             val urls = candidates(img)
             val src = urls.firstOrNull()
             if (src != null) {
                 images.put(src)
+                fun dimensions(prefix:String):JSONArray? {
+                    val w=img.attr(prefix+"width").toIntOrNull() ?: return null
+                    val h=img.attr(prefix+"height").toIntOrNull() ?: return null
+                    return if (w>0 && h>0) JSONArray().put(w).put(h) else null
+                }
+                sizes.put(dimensions("data-raw") ?: dimensions("") ?: JSONObject.NULL)
                 alternatives.put(JSONArray(urls.drop(1)))
                 img.replaceWith(TextNode("\n\n〔图 "+images.length()+"〕\n\n"))
             } else img.remove()
@@ -124,7 +131,7 @@ object ZhihuFeed {
             else if (q.matches(Regex("[0-9]+"))) ZhihuSite.HOME+"question/$q/answer/"+card.id
             else ZhihuSite.HOME+"answer/"+card.id
         val origin = JSONObject().put("key",card.key).put("url",url).put("images",images)
-            .put("alternatives",alternatives)
+            .put("alternatives",alternatives).put("imageSizes",sizes)
             .put("author",card.author).put("kind",card.kind)
         return JSONObject().put("title",card.title).put("text",text).put("origin",origin)
     }
