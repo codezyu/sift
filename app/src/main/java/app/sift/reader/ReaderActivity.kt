@@ -62,7 +62,8 @@ class ReaderActivity : Activity() {
     private var questionDraft=""
     private var questionDialog:AlertDialog?=null
     private val keys by lazy { ApiKeys.shared(this) }
-    private val media=MediaPlayback(this)
+    private val playback=lazy { MediaPlayback(this) }
+    private val media by playback
     private val updateDialog=lazy { UpdateDialog(this,scope) }
     internal val updates by updateDialog
 
@@ -154,9 +155,9 @@ class ReaderActivity : Activity() {
         outState.putBoolean("searchBooks",searchBooks)
         super.onSaveInstanceState(outState)
     }
-    override fun onPause() { media.pause(); dictation.cancel(); savePosition(); super.onPause() }
+    override fun onPause() { if (playback.isInitialized()) media.pause(); dictation.cancel(); savePosition(); super.onPause() }
     override fun onDestroy() {
-        media.close()
+        if (playback.isInitialized()) media.close()
         if (updateDialog.isInitialized()) updates.dialog?.dismiss()
         dictation.cancel()
         scope.cancel()
@@ -514,7 +515,7 @@ class ReaderActivity : Activity() {
                         }
                     }
                     if (op!="read") readingSource=false
-                    if (op != "read") { if (preview!=null) comments.clear(); preview = null; returnToSource = false }
+                    if (op != "read") { if (preview!=null) comments.clear(); preview = null; returnToSource = false; sourcePreviews.clear() }
                     if (op != "read") {
                         original = false
                         reading = true
@@ -1664,6 +1665,7 @@ class ReaderActivity : Activity() {
     }
 
     private var returnToSource = false
+    private val sourcePreviews=ArrayDeque<Pair<JSONObject,Boolean>>()
     private fun readSource(entry:JSONObject,prepared:JSONObject?=null) {
         if (busy || opening?.isActive==true) return
         val url = entry.getString("url")
@@ -1674,6 +1676,7 @@ class ReaderActivity : Activity() {
         fun display(data:JSONObject) {
             savePosition()
             tabScroll?.let { offsets[tab]=it.scrollY }
+            preview?.let { sourcePreviews.addLast(it to returnToSource) }
             returnToSource=reading
             preview=data
             original=false
@@ -1850,8 +1853,10 @@ class ReaderActivity : Activity() {
         if (busy) return
         toolsVisible=false
         if (returnToSource && preview != null) {
-            returnToSource = false
-            preview = null
+            savePosition()
+            val previous=sourcePreviews.removeLastOrNull()
+            returnToSource=previous?.second ?: false
+            preview=previous?.first
             render()
             return
         }
@@ -1861,6 +1866,7 @@ class ReaderActivity : Activity() {
         reading = false
         readingSource=false
         route.clear()
+        sourcePreviews.clear()
         comments.clear()
         preview = null
         tabScroll?.let { offsets[tab] = it.scrollY }; tabScroll = null

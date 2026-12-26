@@ -62,7 +62,7 @@ internal object ArticleSource {
                 el.after(TextNode(right))
             }
             when (val tag=el.normalName()) {
-                "pre" -> wrap("```\n","\n```")
+                "pre" -> el.replaceWith(TextNode("\n\n```\n"+el.wholeText().trimEnd()+"\n```\n\n"))
                 "code" -> wrap("`")
                 "strong","b" -> wrap("**")
                 "em","i" -> wrap("*")

@@ -58,6 +58,13 @@ class MarkdownReaderTest {
         }
     }
 
+    @Test fun zhihuEquationTagsAndCurrencyStayIntact()=runBlocking {
+        val raw="原价 \$20，现价 \$10。\n\n\\[E=mc^2 \\tag{1}\\]"
+        val styled=MarkdownReader.render(raw,400,32f,Color.BLACK)
+        val math=styled.getSpans(0,styled.length,FormulaSpan::class.java).single()
+        check(styled.getSpanStart(math)==raw.indexOf("\\[") && styled.toString()==raw)
+    }
+
     @Test fun markdownMediaLinksAndCodeStayDistinct()=runBlocking {
         val raw="![照片](https://media.example.org/photo.png)\n\n[课程](https://media.example.org/lesson.mp4?part=2)\n\nhttps://media.example.org/audio.mp3\n\n`https://media.example.org/code.mp4`"
         val text=MarkdownReader.render(raw,600,40f,Color.BLACK)

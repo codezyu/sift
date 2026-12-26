@@ -67,7 +67,14 @@ internal object MarkdownReader {
     private val heading=Regex("""^#{1,6}[ \t]+""")
     private val bullet=Regex("""^ *[-+*](?=[ \t])""")
     private val quote=Regex("""^ *> ?""")
-    private val mathOpen=Regex("""(?<!\\)(\\\(|\\\[|\$\$|\$(?![\s$])|\\begin\{(?:equation|align|gather|multline)\*?})""")
+    private val mathOpen=Regex("""(?<!\\)(\\\(|\\\[|\$\$|\$(?![\s$])|\\begin\{(?:equation|align|aligned|gather|gathered|multline|cases|matrix|pmatrix|bmatrix)\*?})""")
+    private val equationEnv=Regex("""\\(?:begin|end)\{equation\*?\}""")
+    private val starredEnv=Regex("""\\(begin|end)\{(align|gather|multline)\*\}""")
+    private val numberTag=Regex("""\\tag\*?\{([^{}]+)\}""")
+    private fun forTypesetting(tex:String)=tex.replace(equationEnv,"")
+        .replace(starredEnv) { "\\"+it.groupValues[1]+"{"+it.groupValues[2]+"}" }
+        .replace(numberTag) { "\\quad ("+it.groupValues[1]+")" }
+
     private const val FLAGS=Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
     private data class Formula(val start:Int,val end:Int,val tex:String,val block:Boolean)
 
@@ -229,7 +236,7 @@ internal object MarkdownReader {
             currentCoroutineContext().ensureActive()
             val math=try {
                 synchronized(JLatexMathDrawable::class.java) {
-                    JLatexMathDrawable.builder(eq.tex).textSize(size).color(color).build()
+                    JLatexMathDrawable.builder(forTypesetting(eq.tex)).textSize(size).color(color).build()
                 }
             } catch (_:Exception) { continue }
             if (math.intrinsicWidth>0 && math.intrinsicHeight>0)
