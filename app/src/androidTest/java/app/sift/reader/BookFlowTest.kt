@@ -51,17 +51,25 @@ class BookFlowTest {
                     error("Missing $label")
                 }
                 wait("书库",true)
+                wait(title)
                 wait("未分类",true)
                 screen.onActivity { host ->
                     val buttons=arrayListOf<View>()
                     host.window.decorView.findViewsWithText(buttons,"删除书页 "+title,View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
                     check(buttons.single().isClickable)
                 }
+                lateinit var shelf:View
+                screen.onActivity { host -> shelf=checkNotNull(find(host.window.decorView,"未分类")) }
                 wait("选择",true)
                 wait(title,true)
                 wait("已选 1")
                 wait("融合")
                 wait("删除")
+                screen.onActivity { host ->
+                    check(find(host.window.decorView,"未分类")===shelf)
+                    check(find(host.window.decorView,"融合")?.isEnabled==false)
+                    check(find(host.window.decorView,"删除")?.isEnabled==true)
+                }
                 wait("取消",true)
                 wait(title,true)
                 wait(body)

@@ -6,6 +6,21 @@ import org.junit.Test
 import kotlinx.coroutines.async
 
 class ReadingTest {
+    @Test fun librarySearchKeepsRootOrderAndUsesOnlyCurrentVersion()=kotlinx.coroutines.runBlocking {
+        val pages=org.json.JSONArray("""[
+            {"title":"潮汐","tags":["物理"],"versions":[{"text":"旧稿"},{"text":"月球"}],"head":1},
+            {"parent":0},{"parent":1},{"parent":0,"summary":true},
+            {"title":"Rust","versions":[{"text":"所有权"}],"head":0}
+        ]""")
+        val index=LibraryIndex(pages)
+        check(index.filter("",null).map { it.index }==listOf(4,0))
+        check(index.filter("rust","").single().index==4)
+        check(index.filter("#物理",null).single().questions==2)
+        check(index.filter("月球","物理").single().index==0)
+        check(index.filter("旧稿",null).isEmpty())
+        check(index.filter("Rust","物理").isEmpty())
+    }
+
     @Test fun independentPendingQuestionsKeepTheOriginalOffsets() {
         val body="甲段。\n\n乙段。"
         fun task(start:Int,title:String)=JSONObject().put("focusStart",start)

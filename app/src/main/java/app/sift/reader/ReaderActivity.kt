@@ -121,6 +121,9 @@ class ReaderActivity : Activity() {
         localQuery=savedInstanceState?.getString("localQuery").orEmpty()
         filterTag=savedInstanceState?.getString("filterTag")
         selectedBooks.addAll(savedInstanceState?.getStringArrayList("selected").orEmpty())
+        shelfKey=savedInstanceState?.getString("shelfKey")
+        shelfTop=savedInstanceState?.getInt("shelfTop") ?: 0
+        shelfRow=savedInstanceState?.getInt("shelfRow") ?: 0
         selecting=savedInstanceState?.getBoolean("selecting") ?: false
         searchBooks=savedInstanceState?.getBoolean("searchBooks") ?: false
         savedInstanceState?.getStringArrayList("route")?.let { route.addAll(it) }
@@ -137,6 +140,10 @@ class ReaderActivity : Activity() {
         outState.putBoolean("reading",reading && preview == null)
         outState.putString("query",query)
         outState.putString("localQuery",localQuery)
+        rememberShelf()
+        outState.putString("shelfKey",shelfKey)
+        outState.putInt("shelfTop",shelfTop)
+        outState.putInt("shelfRow",shelfRow)
         outState.putString("filterTag",filterTag)
         outState.putStringArrayList("selected",ArrayList(selectedBooks))
         outState.putBoolean("selecting",selecting)
@@ -443,7 +450,7 @@ class ReaderActivity : Activity() {
             try {
                 ResearchWorker.queue(this,args)
                 if (op=="summary") expandedSummary=articleKey()
-                if (op=="combine") { filterTag=null; localQuery=""; searchBooks=false; finishSelection() }
+                if (op=="combine") { filterTag=null; localQuery=""; searchBooks=false; finishSelection(); render() }
                 if (!reading) message("已加入任务队列")
             } catch (_:Exception) { message("无法创建后台任务") }
             return
@@ -492,7 +499,7 @@ class ReaderActivity : Activity() {
                         scroll = null
                         reading = false
                         tab = Tab.LIBRARY
-                        offsets.clear()
+                        offsets.remove(Tab.LIBRARY)
                         if (op=="delete") {
                             reviewJob?.cancel()
                             getSharedPreferences("review",MODE_PRIVATE).edit().clear().apply()
@@ -537,7 +544,7 @@ class ReaderActivity : Activity() {
         if (busy) return
         when {
             !reading && tab==Tab.LIBRARY && selecting -> finishSelection()
-            !reading && tab==Tab.LIBRARY && searchBooks -> { searchBooks=false; localQuery=""; render() }
+            !reading && tab==Tab.LIBRARY && searchBooks -> closeLibrarySearch()
             !reading && tab == Tab.SEARCH -> switchTab(searchFrom)
             !reading && tab != Tab.HOME -> switchTab(Tab.HOME)
             !reading -> finish()
@@ -734,6 +741,7 @@ class ReaderActivity : Activity() {
     }
 
     private fun render(highlight: Boolean = false) {
+        leaveShelf()
         activeText?.clearRange()
         activeText=null
         glossary.reset()
@@ -1753,18 +1761,20 @@ class ReaderActivity : Activity() {
         },32).apply {
             typeface = Typeface.create("serif",if (tab == Tab.HOME) Typeface.ITALIC else Typeface.BOLD)
         },LinearLayout.LayoutParams(0,-2,1f))
-        if (tab==Tab.LIBRARY && !selecting) header.addView(action("＋") { edit(true) }.apply {
+        val addBook=action("＋") { edit(true) }.apply {
             contentDescription="新建书页"
             textSize=24f
-        })
-        if (tab==Tab.LIBRARY && pages.length()>0) {
-            header.addView(action(if (selecting) "取消" else "选择") {
-                if (selecting) finishSelection() else { selecting=true; render() }
-            })
+        }
+        val selectBooks=action("选择") {
+            if (selecting) finishSelection() else { selecting=true; showSelection?.invoke() }
+        }
+        if (tab==Tab.LIBRARY) {
+            header.addView(addBook)
+            if (pages.length()>0) header.addView(selectBooks)
         }
         if (tab == Tab.SEARCH) {
             header.addView(action("取消") { switchTab(searchFrom) })
-        } else {
+        } else if (tab!=Tab.LIBRARY || !searchBooks) {
             header.addView(ImageButton(this).apply {
                 setImageResource(R.drawable.search)
                 setColorFilter(ink)
@@ -1773,7 +1783,7 @@ class ReaderActivity : Activity() {
                 setOnClickListener {
                     if (tab==Tab.LIBRARY) {
                         searchBooks=true
-                        offsets[tab]=0
+                        focusShelfSearch=true
                         render()
                     } else switchTab(Tab.SEARCH)
                 }
@@ -1781,7 +1791,7 @@ class ReaderActivity : Activity() {
         }
         root.addView(header)
         val content = stack().apply { setPadding(dp(24),dp(6),dp(24),dp(26)) }
-        val body = ScrollView(this).apply { addView(content) }
+        val body = ScrollView(this).apply { if (tab!=Tab.LIBRARY) addView(content) }
         if (tab==Tab.HOME) {
             val refresh=androidx.swiperefreshlayout.widget.SwipeRefreshLayout(this)
             refresh.addView(body)
@@ -1789,6 +1799,9 @@ class ReaderActivity : Activity() {
             refresh.setOnRefreshListener { refreshRecommendations(true) }
             homeRefresh=refresh
             root.addView(refresh,LinearLayout.LayoutParams(-1,0,1f))
+        } else if (tab==Tab.LIBRARY) {
+            content.setPadding(dp(20),0,dp(20),0)
+            root.addView(content,LinearLayout.LayoutParams(-1,0,1f))
         } else root.addView(body,LinearLayout.LayoutParams(-1,0,1f))
         fun section(title: String) {
             content.addView(label(title,14,clay).apply { setPadding(0,dp(20),0,dp(12)) })
@@ -1812,8 +1825,7 @@ class ReaderActivity : Activity() {
             content.addView(line)
             content.addView(rule(),-1,1)
         }
-        updateBooks=null
-        tabScroll = body
+        tabScroll = body.takeUnless { tab==Tab.LIBRARY }
         unseenViews.clear()
         feed.container = null
         results.container = null
@@ -1841,112 +1853,7 @@ class ReaderActivity : Activity() {
                 content.addView(panel)
                 if (feed.started && !recommendations.shouldUpdate()) displayRecommendations() else refreshRecommendations(false)
             }
-            Tab.LIBRARY -> {
-                if (searchBooks) {
-                    val searchRow=stack(true)
-                    val field=EditText(this).apply {
-                        hint="搜书库 · 标题、正文、标签"
-                        isSingleLine=true
-                        setText(localQuery)
-                        setSelection(length())
-                    }
-                    searchRow.addView(field,LinearLayout.LayoutParams(0,-2,1f))
-                    searchRow.addView(action("取消") { localQuery=""; searchBooks=false; render() })
-                    content.addView(searchRow)
-                    content.addView(action("转到联网搜索") { query=field.text.toString(); switchTab(Tab.SEARCH) })
-                    field.post {
-                        if (field.isAttachedToWindow && field.requestFocus())
-                            getSystemService(android.view.inputmethod.InputMethodManager::class.java).showSoftInput(field,0)
-                    }
-                    field.addTextChangedListener(object:android.text.TextWatcher {
-                        override fun beforeTextChanged(s:CharSequence?,a:Int,b:Int,c:Int) {}
-                        override fun onTextChanged(s:CharSequence?,a:Int,b:Int,c:Int) { localQuery=s.toString() }
-                        override fun afterTextChanged(s:android.text.Editable?) { updateBooks?.invoke() }
-                    })
-                }
-                notice(content)
-                if (pages.length()==0) {
-                    section("书库还是空的")
-                    content.addView(label("点右上角 ＋ 新建书页，或在阅读时点 ☆ 收藏文章。",16,muted))
-                } else {
-                    val roots=(pages.length()-1 downTo 0).filter { !pages.getJSONObject(it).has("parent") }
-                    val counts=IntArray(pages.length())
-                    for (n in pages.length()-1 downTo 0) {
-                        val item=pages.getJSONObject(n)
-                        val parent=item.optInt("parent",-1)
-                        if (parent>=0) counts[parent]+=counts[n]+(if (item.optBoolean("summary")) 0 else 1)
-                    }
-                    if (selecting && selectedBooks.size==1) content.addView(label("再选一篇即可融合",14,clay))
-                    val tags=allTags()
-                    if (!filterTag.isNullOrEmpty() && filterTag !in tags) filterTag=null
-                    val chips=stack(true)
-                    val shelf=stack()
-                    for (tag in listOf<String?>(null,"")+tags) {
-                        chips.addView(action(tag?.ifEmpty { "未分类" } ?: "全部") {
-                            filterTag=tag
-                            updateBooks?.invoke()
-                        })
-                    }
-                    content.addView(HorizontalScrollView(this).apply { addView(chips) })
-                    content.addView(shelf)
-                    updateBooks={
-                        for (i in 0 until chips.childCount) {
-                            val active=when(i) { 0 -> filterTag==null; 1 -> filterTag==""; else -> filterTag==tags[i-2] }
-                            chips.getChildAt(i).setBackgroundColor(if (active) Color.rgb(246,234,218) else Color.TRANSPARENT)
-                        }
-                        shelf.removeAllViews()
-                        val q=localQuery.trim()
-                        for (n in roots) {
-                            val item=pages.getJSONObject(n)
-                            val bookTags=tagsOf(item)
-                            if (filterTag=="" && bookTags.isNotEmpty()) continue
-                            if (!filterTag.isNullOrEmpty() && filterTag !in bookTags) continue
-                            val title=item.getString("title")
-                            val text=item.getJSONArray("versions").getJSONObject(item.getInt("head")).getString("text")
-                            if (q.isNotEmpty() && !title.contains(q,true) && !text.contains(q,true) &&
-                                bookTags.none { it.contains(q.trimStart('#'),true) }) continue
-                            val key=bookKey(item,n)
-                            val line=stack(true).apply { setPadding(0,dp(14),0,dp(14)) }
-                            val copy=stack()
-                            copy.addView(label(title,18))
-                            val meta=bookTags.map { "#$it" }.toMutableList()
-                            if (counts[n]>0) meta.add(counts[n].toString()+" 个问题")
-                            if (meta.isNotEmpty()) copy.addView(label(meta.joinToString("  "),13,clay))
-                            copy.addView(label(text.take(120).replace('\n',' '),14,muted).apply {
-                                maxLines=2
-                                ellipsize=android.text.TextUtils.TruncateAt.END
-                            })
-                            if (selecting) line.addView(label(if (key in selectedBooks) "✓  " else "○  ",20,clay))
-                            line.addView(copy,LinearLayout.LayoutParams(0,-2,1f))
-                            if (!selecting) line.addView(action("⋯") {
-                                showActions(linkedMapOf(
-                                    "编辑标签" to { labelBooks(listOf(key),bookTags) },
-                                    "重命名" to {
-                                        input("重命名",title,"保存") { name ->
-                                            request("rename",JSONObject().put("book",key).put("title",name.trim()))
-                                        }
-                                    },
-                                    "融合其他文章" to { chooseBook(key) },
-                                    "删除" to { deletePage(n) }
-                                ))
-                            }.apply { contentDescription="管理 "+title })
-                            if (!selecting) line.addView(ImageButton(this).apply {
-                                setImageResource(R.drawable.remove_book)
-                                setBackgroundColor(Color.TRANSPARENT)
-                                setColorFilter(clay)
-                                contentDescription="删除书页 "+title
-                                setOnClickListener { deletePage(n) }
-                            },dp(48),dp(48))
-                            line.setOnClickListener { if (selecting) chooseBook(key) else open(n) }
-                            line.setOnLongClickListener { chooseBook(key); true }
-                            shelf.addView(line)
-                            shelf.addView(rule(),-1,1)
-                        }
-                        if (shelf.childCount==0) shelf.addView(label("没有匹配的文章",16,muted))
-                    }
-                    updateBooks?.invoke()
-                }
-            }
+            Tab.LIBRARY -> showLibrary(content)
             Tab.SEARCH -> {
                 val field = EditText(this).apply {
                     hint = "输入你想研究的问题"
@@ -2047,24 +1954,6 @@ class ReaderActivity : Activity() {
             return
         }
         root.addView(rule(),-1,1)
-        if (selecting && tab==Tab.LIBRARY) {
-            val bar=stack(true).apply { gravity=Gravity.CENTER }
-            fun bulk(name:String,click:()->Unit) {
-                bar.addView(action(name,click).apply { setPadding(0,0,0,0) },LinearLayout.LayoutParams(0,-2,1f))
-            }
-            bar.addView(label("已选 "+selectedBooks.size,14,muted).apply { gravity=Gravity.CENTER },LinearLayout.LayoutParams(0,-2,1f))
-            bulk("标签") { labelBooks(selectedBooks.toList(),emptyList()) }
-            bulk("融合") { combineBooks() }
-            bulk("删除") {
-                val chosen=(0 until pages.length()).filter { bookKey(pages.getJSONObject(it),it) in selectedBooks }
-                if (chosen.isEmpty() || chosen.size!=selectedBooks.size) message("请重新选择书页")
-                else confirmDelete(chosen)
-            }
-            root.addView(bar)
-            setContentView(root)
-            body.post { body.scrollTo(0,offsets[Tab.LIBRARY] ?: 0) }
-            return
-        }
         val tabs = stack(true)
         listOf(Tab.HOME,Tab.LIBRARY,Tab.SETTINGS).forEach { target ->
             val color = if (target == tab) clay else muted
@@ -2081,8 +1970,40 @@ class ReaderActivity : Activity() {
             tabs.addView(item,LinearLayout.LayoutParams(0,-2,1f))
         }
         root.addView(tabs)
+        if (tab==Tab.LIBRARY) {
+            val bar=stack(true)
+            val count=label("",14,muted).apply { gravity=Gravity.CENTER }
+            bar.addView(count,LinearLayout.LayoutParams(0,-2,1f))
+            fun bulk(name:String,click:()->Unit)=action(name,click).apply {
+                setPadding(0,0,0,0)
+                bar.addView(this,LinearLayout.LayoutParams(0,-2,1f))
+            }
+            val tags=bulk("标签") { labelBooks(selectedBooks.toList(),emptyList()) }
+            val merge=bulk("融合") { combineBooks() }
+            val delete=bulk("删除") {
+                val chosen=(0 until pages.length()).filter { bookKey(pages.getJSONObject(it),it) in selectedBooks }
+                if (chosen.isEmpty() || chosen.size!=selectedBooks.size) message("请重新选择书页")
+                else confirmDelete(chosen)
+            }
+            root.addView(bar)
+            showSelection={
+                val n=selectedBooks.size
+                count.text="已选 $n"
+                bar.visibility=if (selecting) View.VISIBLE else View.GONE
+                tabs.visibility=if (selecting) View.GONE else View.VISIBLE
+                addBook.visibility=tabs.visibility
+                selectBooks.text=if (selecting) "取消" else "选择"
+                selectionHint?.visibility=if (selecting && n==1) View.VISIBLE else View.GONE
+                for (button in listOf(tags,merge,delete)) {
+                    button.isEnabled=if (button===merge) n==2 else n>0
+                    button.alpha=if (button.isEnabled) 1f else 0.4f
+                }
+                shelfAdapter?.notifyDataSetChanged()
+            }
+            showSelection?.invoke()
+        }
         setContentView(root)
-        body.post { body.scrollTo(0,offsets[tab] ?: 0) }
+        if (tab!=Tab.LIBRARY) body.post { body.scrollTo(0,offsets[tab] ?: 0) }
     }
 
     private fun primary(title: String, select: ()->Unit) = action(title,select).apply {
@@ -2152,17 +2073,210 @@ class ReaderActivity : Activity() {
         return "$prefix:$source"
     }
 
-    private var updateBooks:(()->Unit)?=null
+    private var shelfView:ListView?=null
+    private var shelfAdapter:ShelfAdapter?=null
+    private var shelfJob:Job?=null
+    private var filterJob:Job?=null
+    private var showSelection:(()->Unit)?=null
+    private var selectionHint:TextView?=null
+    private var shelfKey:String?=null
+    private var shelfTop=0
+    private var shelfRow=0
+    private var focusShelfSearch=false
+
+    private fun rememberShelf() {
+        val list=shelfView ?: return
+        val first=list.getChildAt(0) ?: return
+        shelfRow=list.firstVisiblePosition
+        shelfTop=first.top
+        shelfKey=first.tag as? String
+    }
+    private fun leaveShelf() {
+        rememberShelf()
+        shelfJob?.cancel()
+        filterJob?.cancel()
+        shelfView=null
+        shelfAdapter=null
+        showSelection=null
+        selectionHint=null
+    }
+    private fun closeLibrarySearch() {
+        localQuery=""
+        searchBooks=false
+        getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            .hideSoftInputFromWindow(window.decorView.windowToken,0)
+        render()
+    }
     private fun finishSelection() {
         selecting=false
         selectedBooks.clear()
-        render()
+        showSelection?.invoke()
     }
     private fun chooseBook(key:String) {
-        offsets[tab]=tabScroll?.scrollY ?: 0
         selecting=true
         if (!selectedBooks.remove(key)) selectedBooks.add(key)
-        render()
+        showSelection?.invoke()
+    }
+
+    private inner class ShelfRow:LinearLayout(this@ReaderActivity) {
+        private val tick=label("",20,clay)
+        private val heading=label("",18)
+        private val meta=label("",13,clay)
+        private val excerpt=label("",14,muted)
+        private val more=action("⋯") { manageBook(book) }
+        private val remove=ImageButton(this@ReaderActivity)
+        private lateinit var book:LibraryBook
+        init {
+            gravity=Gravity.CENTER_VERTICAL
+            orientation=HORIZONTAL
+            setPadding(dp(4),dp(14),0,dp(14))
+            addView(tick)
+            val copy=stack()
+            copy.addView(heading)
+            meta.setPadding(0,dp(4),0,0)
+            copy.addView(meta)
+            excerpt.maxLines=2
+            excerpt.ellipsize=android.text.TextUtils.TruncateAt.END
+            excerpt.setPadding(0,dp(5),0,0)
+            copy.addView(excerpt)
+            addView(copy,LinearLayout.LayoutParams(0,-2,1f))
+            addView(more)
+            remove.setImageResource(R.drawable.remove_book)
+            remove.setBackgroundColor(Color.TRANSPARENT)
+            remove.setColorFilter(clay)
+            remove.setOnClickListener { deletePage(book.index) }
+            addView(remove,dp(48),dp(48))
+            setOnClickListener { if (selecting) chooseBook(book.key) else open(book.index) }
+            setOnLongClickListener { chooseBook(book.key); true }
+        }
+        fun bind(item:LibraryBook) {
+            book=item
+            tag=item.key
+            heading.text=item.title
+            meta.text=item.detail
+            meta.visibility=if (item.detail.isBlank()) GONE else VISIBLE
+            excerpt.text=item.excerpt
+            tick.visibility=if (selecting) VISIBLE else GONE
+            tick.text=if (item.key in selectedBooks) "✓  " else "○  "
+            more.visibility=if (selecting) GONE else VISIBLE
+            remove.visibility=more.visibility
+            more.contentDescription="管理 "+item.title
+            remove.contentDescription="删除书页 "+item.title
+        }
+    }
+
+    private inner class ShelfAdapter:BaseAdapter() {
+        var rows=emptyList<LibraryBook>()
+        override fun getCount()=rows.size
+        override fun getItem(position:Int)=rows[position]
+        override fun getItemId(position:Int)=getItem(position).index.toLong()
+        override fun hasStableIds()=true
+        override fun getView(position:Int,convertView:View?,parent:ViewGroup):View =
+            (convertView as? ShelfRow ?: ShelfRow()).apply { bind(getItem(position)) }
+    }
+    private fun manageBook(book:LibraryBook) {
+        showActions(linkedMapOf(
+            "编辑标签" to { labelBooks(listOf(book.key),book.tags) },
+            "重命名" to {
+                input("重命名",book.title,"保存") { name ->
+                    request("rename",JSONObject().put("book",book.key).put("title",name.trim()))
+                }
+            },
+            "融合其他文章" to { chooseBook(book.key) },
+            "删除" to { deletePage(book.index) }
+        ))
+    }
+
+    private fun showLibrary(content:LinearLayout) {
+        val chips=stack(true)
+        val tags=HorizontalScrollView(this).apply { addView(chips) }
+        val list=ListView(this).apply {
+            divider=android.graphics.drawable.ColorDrawable(Color.rgb(225,219,207))
+            dividerHeight=1
+            isVerticalScrollBarEnabled=false
+        }
+        val adapter=ShelfAdapter()
+        val empty=label("没有匹配的文章",16,muted).apply {
+            setPadding(0,dp(20),0,0)
+            visibility=View.GONE
+        }
+        var index:LibraryIndex?=null
+        fun update(restore:Boolean=false,typing:Boolean=false) {
+            val data=index ?: return
+            val tag=filterTag
+            val query=localQuery
+            for (i in 0 until chips.childCount) {
+                val chip=chips.getChildAt(i)
+                chip.isSelected=chip.tag==tag
+                chip.setBackgroundColor(if (chip.isSelected) Color.rgb(246,234,218) else Color.TRANSPARENT)
+                if (chip.isSelected && restore) tags.post { tags.scrollTo((chip.left-dp(16)).coerceAtLeast(0),0) }
+            }
+            filterJob?.cancel()
+            filterJob=scope.launch {
+                if (typing && query.isNotBlank()) delay(120)
+                val rows=if (tag==null && query.isBlank()) data.books else
+                    withContext(Dispatchers.Default) { data.filter(query,tag) }
+                adapter.rows=rows
+                adapter.notifyDataSetChanged()
+                empty.visibility=if (rows.isEmpty()) View.VISIBLE else View.GONE
+                val row=if (restore) rows.indexOfFirst { it.key==shelfKey }.takeIf { it>=0 } ?: shelfRow else 0
+                if (rows.isNotEmpty()) list.setSelectionFromTop(row.coerceIn(rows.indices),if (restore) shelfTop else 0)
+            }
+        }
+        if (searchBooks) {
+            val line=stack(true)
+            val field=EditText(this).apply {
+                hint="搜书库 · 标题、正文、标签"
+                isSingleLine=true
+                setText(localQuery)
+                setSelection(length())
+                imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                addTextChangedListener(object:android.text.TextWatcher {
+                    override fun beforeTextChanged(s:CharSequence?,a:Int,b:Int,c:Int) {}
+                    override fun onTextChanged(s:CharSequence?,a:Int,b:Int,c:Int) { localQuery=s.toString() }
+                    override fun afterTextChanged(s:android.text.Editable?) { update(typing=true) }
+                })
+            }
+            line.addView(field,LinearLayout.LayoutParams(0,-2,1f))
+            line.addView(action("收起") { closeLibrarySearch() })
+            content.addView(line)
+            content.addView(action("转到联网搜索") { query=field.text.toString(); switchTab(Tab.SEARCH) })
+            if (focusShelfSearch) {
+                focusShelfSearch=false
+                field.post {
+                    if (field.isAttachedToWindow && field.requestFocus())
+                        getSystemService(android.view.inputmethod.InputMethodManager::class.java).showSoftInput(field,0)
+                }
+            }
+        }
+        notice(content)
+        if (pages.length()==0) {
+            content.addView(label("书库还是空的",16,clay).apply { setPadding(0,dp(20),0,dp(12)) })
+            content.addView(label("点右上角 ＋ 新建书页，或在阅读时点 ☆ 收藏文章。",16,muted))
+            return
+        }
+        content.addView(tags)
+        selectionHint=label("再选一篇即可融合",14,clay)
+        content.addView(selectionHint)
+        content.addView(empty)
+        shelfAdapter=adapter
+        shelfView=list
+        list.adapter=adapter
+        content.addView(list,LinearLayout.LayoutParams(-1,0,1f))
+        val snapshot=pages
+        shelfJob=scope.launch {
+            val data=withContext(Dispatchers.Default) { LibraryIndex(snapshot) }
+            index=data
+            if (!filterTag.isNullOrEmpty() && filterTag !in data.tags) filterTag=null
+            for (tag in listOf<String?>(null,"")+data.tags) {
+                val chip=action(tag?.ifEmpty { "未分类" } ?: "全部") {
+                    if (filterTag!=tag) { filterTag=tag; update() }
+                }
+                chip.tag=tag
+                chips.addView(chip)
+            }
+            update(restore=true)
+        }
     }
     private fun labelBooks(keys:List<String>,current:List<String>) {
         if (keys.isEmpty()) { message("请选择文章"); return }
