@@ -72,7 +72,7 @@ class TabsTest {
         return null
     }
 
-    @Test fun navigateAndOpenRelease() {
+    @Test fun navigateAndCheckUpdatesInApp() {
         ActivityScenario.launch(ReaderActivity::class.java).use { scenario ->
             val deadline = android.os.SystemClock.elapsedRealtime() + 5000
             var loaded = false
@@ -127,11 +127,27 @@ class TabsTest {
             try {
                 Intents.intending(hasAction(Intent.ACTION_VIEW))
                     .respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK,null))
+                scenario.onActivity { host ->
+                    host.updates.lookup={ SiftRelease("99.0.1","测试更新说明","a".repeat(64)) }
+                }
                 expect("检查更新",true)
-                check(Intents.getIntents().any {
-                    it.action == Intent.ACTION_VIEW &&
-                        it.dataString == "https://github.com/codezyu/sift/releases/latest"
-                })
+                var shown=false
+                val until=android.os.SystemClock.elapsedRealtime()+5000
+                while (!shown && android.os.SystemClock.elapsedRealtime()<until) {
+                    scenario.onActivity { host ->
+                        val dialog=host.updates.dialog ?: return@onActivity
+                        val root=dialog.window!!.decorView
+                        if (find(root,"发现新版本")==null) return@onActivity
+                        val detail=checkNotNull(find(root,"当前版本")).text.toString()
+                        check("99.0.1" in detail && "测试更新说明" in detail)
+                        check(find(root,"加速下载")!=null && find(root,"直连下载")!=null)
+                        dialog.dismiss()
+                        shown=true
+                    }
+                    if (!shown) Thread.sleep(50)
+                }
+                check(shown)
+                check(Intents.getIntents().none { it.action==Intent.ACTION_VIEW })
             } finally { Intents.release() }
             expect("主页",true)
             scenario.onActivity { check(find(it.window.decorView,"＋")==null) }

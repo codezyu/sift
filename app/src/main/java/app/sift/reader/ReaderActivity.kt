@@ -62,6 +62,7 @@ class ReaderActivity : Activity() {
     private var questionDraft=""
     private var questionDialog:AlertDialog?=null
     private val keys by lazy { ApiKeys.shared(this) }
+    internal val updates by lazy { UpdateDialog(this,scope) }
 
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
     private fun stack(horizontal: Boolean = false) = LinearLayout(this).apply {
@@ -1584,6 +1585,11 @@ class ReaderActivity : Activity() {
     @Deprecated("Activity result")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
+        if (requestCode==UpdateDialog.INSTALL_PERMISSION) {
+            if (packageManager.canRequestPackageInstalls()) updates.open(authorized=true)
+            else message("未允许安装，稍后可在「检查更新」继续。")
+            return
+        }
         if (requestCode == 63) {
             val item = pendingCard
             pendingCard = null
@@ -2031,7 +2037,7 @@ class ReaderActivity : Activity() {
                 row("阅读历史","最近阅读的书页和临时文章") { historyDialog() }
                 section("关于 Sift")
                 val installed = packageManager.getPackageInfo(packageName,0).versionName
-                row("检查更新","当前版本 $installed  ·  前往 GitHub Releases") { openLatestRelease() }
+                row("检查更新","当前版本 $installed  ·  应用内下载与安装") { updates.open() }
             }
         }
         if (tab == Tab.SEARCH) {
@@ -2097,19 +2103,6 @@ class ReaderActivity : Activity() {
         background = android.graphics.drawable.GradientDrawable().also {
             it.cornerRadius = dp(10).toFloat()
             it.setColor(clay)
-        }
-    }
-
-    private fun openLatestRelease() {
-        val url = "https://github.com/codezyu/sift/releases/latest"
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
-        } catch (_: android.content.ActivityNotFoundException) {
-            AlertDialog.Builder(this).setTitle("未找到可打开链接的应用")
-                .setMessage(url).setPositiveButton("复制链接") { _, _ ->
-                    getSystemService(android.content.ClipboardManager::class.java)
-                        .setPrimaryClip(android.content.ClipData.newPlainText("Sift Release", url))
-                }.setNegativeButton("关闭",null).show()
         }
     }
 
