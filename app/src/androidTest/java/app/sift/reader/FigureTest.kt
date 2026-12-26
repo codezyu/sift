@@ -17,6 +17,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
 import org.json.JSONObject
 import org.junit.Test
 import java.io.ByteArrayOutputStream
@@ -90,9 +92,15 @@ class FigureTest {
         }
     }
 
-    @Test fun imageRendersAtModelPositionWithoutCredentials() {
-        val notes = ReadingNotes("第一段\n\n〔配图 1〕\n\n第二段",emptyList(),1f)
-        val images = JSONObject("""{"figures":[{"image":"https://images.example.org/chart.png","url":"https://example.org/source"}]}""")
+    @Test fun imageRendersAtModelPositionWithoutCredentials()=renderImage(false)
+    @Test fun markdownPhotoAndFormulaKeepOriginalSelectionOffsets()=renderImage(true)
+
+    private fun renderImage(markdown:Boolean) {
+        val marker=if (markdown) "![插图](https://images.example.org/chart.png)" else "〔配图 1〕"
+        val notes = ReadingNotes("第一段 \\(a^2\\)\n\n$marker\n\n第二段",emptyList(),1f)
+        val images = if (markdown) JSONObject() else
+            JSONObject("""{"figures":[{"image":"https://images.example.org/chart.png","url":"https://example.org/source"}]}""")
+        val scope=MainScope()
         val pixels = ByteArrayOutputStream().use { stream ->
             val bitmap=Bitmap.createBitmap(40,30,Bitmap.Config.ARGB_8888)
             bitmap.eraseColor(android.graphics.Color.BLUE)
@@ -123,7 +131,9 @@ class FigureTest {
             }
             instrument.waitForIdleSync()
             scenario.onActivity { host ->
-                host.renderImages(article,images,TextView(host),notes,loader)
+                article.renderReadingMarkdown(scope) {
+                    host.renderImages(article,images,TextView(host),notes,loader)
+                }
             }
             var loaded=false
             val deadline=android.os.SystemClock.elapsedRealtime()+5000
@@ -131,16 +141,20 @@ class FigureTest {
                 Thread.sleep(50)
                 scenario.onActivity {
                     val text=article.text as Spannable
-                    val span=text.getSpans(0,text.length,ResearchPicture::class.java).singleOrNull()
+                    val span=text.getSpans(0,text.length,WebPicture::class.java).singleOrNull()
                     if (span!=null) {
-                        check(text.getSpanStart(span)==notes.body.indexOf("〔配图"))
-                        check(span.pageUrl=="https://example.org/source")
+                        check(text.getSpanStart(span)==notes.body.indexOf(marker))
+                        check(text.getSpanEnd(span)==notes.body.indexOf(marker)+marker.length)
+                        check(text.getSpans(0,text.length,FormulaSpan::class.java).size==1)
+                        check(text.toString()==notes.body)
+                        if (!markdown) check(span is ResearchPicture && span.pageUrl=="https://example.org/source")
                         check(span.drawable.bounds.width()==article.width)
                         loaded=true
                     }
                 }
             }
             scenario.onActivity { dialog.dismiss() }
+            scope.cancel()
             loader.shutdown()
             check(loaded && calls.get()==1)
         }

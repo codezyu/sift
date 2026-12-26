@@ -265,6 +265,9 @@ internal fun TextView.renderReadingMarkdown(scope:CoroutineScope,reader:ScrollVi
             } catch (e:CancellationException) { throw e }
             catch (_:Exception) { ready(); return@launch }
             if (!isAttachedToWindow || text!==original) return@launch
+            // Don't move the handles or the selection popup while the reader is asking a question.
+            while (this@renderReadingMarkdown is ReadingText && selectedRange!=null) delay(100)
+            if (!isAttachedToWindow || text!==original) return@launch
             if (formatted.getSpans(0,formatted.length,Any::class.java).isEmpty()) {
                 ready()
                 return@launch
