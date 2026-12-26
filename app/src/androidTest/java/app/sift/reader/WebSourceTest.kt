@@ -60,14 +60,18 @@ class WebSourceTest {
         check(runCatching { WebSource.extract(list,link,"") }.isFailure)
     }
 
-    @Test fun oldLinksWaitForVerificationWithoutLosingImpressions() {
+    @Test fun upgradeDropsOnlyUnscreenedTopicCache() {
         val ctx=InstrumentationRegistry.getInstrumentation().targetContext
         FeedQueue(ctx,null).use { queue ->
             queue.append(TOPICS,0,listOf(FeedEntry(web=entry)))
             queue.consume(listOf("web:https://example.org/seen"))
-            queue.onUpgrade(queue.writableDatabase,1,2)
+            queue.append("topicLinks",1,listOf(FeedEntry(web=entry)))
+            val native=FeedEntry(zhihu=ZhihuCard("article","8","保留","作者","摘要",null,"",0))
+            queue.append(ZHIHU,1,listOf(native))
+            queue.onUpgrade(queue.writableDatabase,2,3)
             check(queue.pending(TOPICS,0,emptySet(),false).isEmpty())
-            check(queue.pending(LEGACY_TOPICS,0,emptySet(),false).single().url==link)
+            check(queue.pending("topicLinks",1,emptySet(),false).isEmpty())
+            check(queue.pending(ZHIHU,1,emptySet(),false).single().key==native.key)
             check(queue.known(TOPICS,0,"web:https://example.org/seen"))
         }
     }
@@ -75,7 +79,7 @@ class WebSourceTest {
     @Test fun onlyReadableTopicsEnterQueueAndOpenWithoutRefetching() = runBlocking {
         val good=FeedEntry(web=entry,summary="模型摘要")
         val failed=FeedEntry(web=JSONObject().put("url","https://example.org/no-body").put("title","失败"))
-        val cards=readableTopics(listOf(failed,good)) { item ->
+        val cards=readableTopics(listOf(TopicPick(failed,"无法提取"),TopicPick(good,"正文首段分节末段原文"))) { item ->
             if (item!==entry) throw ReaderError("不可读")
             WebSource.extract(html,link,item.getString("title"))
         }

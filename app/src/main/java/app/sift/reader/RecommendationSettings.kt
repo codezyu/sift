@@ -76,7 +76,7 @@ object RecommendationSettings {
             setOnClickListener { editPrompt(host) }
         })
         form.addView(TextView(host).apply {
-            text="评价后，OpenCode Go 会合并处理近期评价、标题、来源站点和摘要，自动更新推荐提示词。下次 DeepSeek 主题搜索生效，评价本身不会触发联网搜索。"
+            text="深度优先，保留仍有价值的往期文章。新闻只选独家信息或深入分析。\n\n评价后，OpenCode Go 会合并处理近期评价、标题、来源站点和摘要，自动更新推荐提示词。下次 DeepSeek 主题搜索生效，评价本身不会触发联网搜索。"
         })
         val daily=toggle("每天自动更新",rec.prefs.getBoolean("daily",true))
         form.addView(TextView(host).apply { text="知乎广告软文处理" })

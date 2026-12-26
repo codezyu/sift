@@ -41,11 +41,51 @@ class RecommendationTest {
     @Test fun adsOnlyAffectZhihu() {
         val zh=listOf("1","2").map { FeedEntry(zhihu=card(it)) }
         val ranked=rankZhihu(zh,"""[{"id":"zhihu:article:1","ad":true,"summary":"介绍产品"}]""")
-        val web=topicItems(JSONObject("""{"content":"[]","annotations":[{"url_citation":{"url":"https://example.org/p","title":"主题"}}]}"""))
+        val reply=JSONObject("""{"annotations":[{"url_citation":{"url":"https://example.org/p","title":"主题"}}]}""")
+        reply.put("content","""[{"url":"https://example.org/p","summary":"原始实验比较了不同方法的结果。","evidence":"研究采用两组不同的对照样本"}]""")
+        val web=topicItems(reply).map { it.entry }
         check(mixedFeed(ranked,web,false).last().ad)
         val filtered=mixedFeed(ranked,web+web,true)
         check(filtered.none { it.ad } && filtered.size==2 && filtered.contains(web.single()))
         check(rankZhihu(zh,"模型返回格式错误")==zh)
+    }
+
+    private fun searchResult(content:String)=JSONObject("""{"server_tool_calls":[{"calls":[
+        {"type":"deepseek_web_search","status":"completed","sources":[
+            {"title":"今日行业快讯","url":"https://example.org/brief"},
+            {"title":"存储引擎实测","url":"https://example.org/test?utm_source=web","published_at":"2022-02-01"},
+            {"title":"转载消息","url":"https://example.org/copy"}]},
+        {"type":"deepseek_web_search","status":"failed","sources":[
+            {"title":"失败的检索","url":"https://example.org/fail"}]}]}]}""").put("content",content)
+
+    @Test fun searchCandidatesNeverFillAnEmptyOrMalformedShortlist() {
+        for (raw in listOf("[]","格式错误","", """[{"url":"https://example.org/brief"}]""")) {
+            check(topicItems(searchResult(raw)).isEmpty())
+        }
+    }
+
+    @Test fun onlySelectedSourcesWithSpecificEvidenceAreFetched()=runBlocking {
+        val reply=searchResult("""[
+            {"url":"https://example.org/fail","summary":"方法和过程","evidence":"给出了两组具体的数据"},
+            {"url":"https://example.org/test","summary":"同样的写入规模下，批量提交减少了同步次数。","evidence":"批量提交减少了同步次数"},
+            {"url":"https://example.org/test#part","summary":"重复的来源","evidence":"批量提交减少了同步次数"},
+            {"url":"https://example.org/copy","summary":"转载消息。","evidence":"标题换了一种标点"}
+        ]""")
+        val loaded=mutableListOf<String>()
+        val result=readableTopics(topicItems(reply)) { source ->
+            loaded.add(source.getString("url"))
+            JSONObject().put("text","在相同负载下，批量提交，减少了\n同步次数。")
+        }
+        check(loaded==listOf("https://example.org/test?utm_source=web"))
+        check(result.single().title=="存储引擎实测")
+        check(result.single().summary.startsWith("同样的写入规模下"))
+    }
+
+    @Test fun unsupportedClaimsNeverFallBackToSearchSnippets()=runBlocking {
+        val response=searchResult("""[{"url":"https://example.org/test","summary":"性能翻倍","evidence":"吞吐量由每秒一百提高到两百"}]""")
+        val items=topicItems(response)
+        check(items.size==1)
+        check(readableTopics(items) { JSONObject().put("text","本站今日正式发布新版，敬请期待。") }.isEmpty())
     }
 
     @Test fun userTasksRunBeforeWaitingRefreshes() = runBlocking {

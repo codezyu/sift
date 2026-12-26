@@ -59,28 +59,47 @@ private fun jsonResults(raw:String):List<JSONObject> {
     return runCatching { rows(JSONArray(raw.substring(start,end+1))) }.getOrDefault(emptyList())
 }
 
-fun topicItems(reply:JSONObject):List<FeedEntry> {
+// Only used while verifying a candidate. Do not persist the model's quote as article text.
+internal data class TopicPick(val entry:FeedEntry,val evidence:String)
+
+private fun String.searchable()=filter { it.isLetterOrDigit() }
+
+internal fun topicItems(reply:JSONObject):List<TopicPick> {
     val candidates=rows(reply.optJSONArray("server_tool_calls")).flatMap { rows(it.optJSONArray("calls")) }
         .filter { it.optString("status")=="completed" && it.optString("type")=="deepseek_web_search" }
-        .flatMap { rows(it.optJSONArray("sources")) }
+        .flatMap { rows(it.optJSONArray("sources"))+listOfNotNull(it.optJSONObject("page")) }
     val citations=rows(reply.optJSONArray("annotations")).mapNotNull { it.optJSONObject("url_citation") }
-    val summaries=jsonResults(reply.optString("content")).associateBy { it.optString("url") }
-    val order=summaries.keys.withIndex().associate { it.value to it.index }
-    return (candidates+citations).mapNotNull { source ->
+    // Search sources are the evidence for the shortlist, not recommendations themselves.
+    val sources=linkedMapOf<String,JSONObject>()
+    for (source in candidates+citations) {
         val url=source.optString("url")
         val uri=Uri.parse(url)
-        if (uri.scheme!="https" || uri.host.isNullOrEmpty() || uri.userInfo!=null || source.optString("title").isBlank()) null
-        else FeedEntry(web=source,summary=summaries[url]?.optString("summary").orEmpty())
-    }.distinctBy { it.url }.sortedBy { order[it.url] ?: Int.MAX_VALUE }.take(15)
+        if (uri.scheme!="https" || uri.host.isNullOrEmpty() || uri.userInfo!=null || source.optString("title").isBlank()) continue
+        sources.putIfAbsent(feedIdentity("web:$url"),source)
+    }
+    return jsonResults(reply.optString("content")).mapNotNull { selected ->
+        val url=(selected.opt("url") as? String)?.trim() ?: return@mapNotNull null
+        val source=sources[feedIdentity("web:$url")] ?: return@mapNotNull null
+        val summary=(selected.opt("summary") as? String)?.trim().orEmpty()
+        val evidence=(selected.opt("evidence") as? String)?.searchable().orEmpty()
+        val title=source.getString("title").searchable()
+        val takeaway=summary.searchable()
+        if (takeaway.isEmpty() || takeaway.equals(title,true) || evidence.isEmpty() || title.contains(evidence,true)) return@mapNotNull null
+        TopicPick(FeedEntry(web=source,summary=summary),evidence)
+    }.distinctBy { feedIdentity(it.entry.key) }.take(15)
 }
 
-internal suspend fun readableTopics(items:List<FeedEntry>,load:suspend (JSONObject)->JSONObject):List<FeedEntry> =
+internal suspend fun readableTopics(items:List<TopicPick>,load:suspend (JSONObject)->JSONObject):List<FeedEntry> =
     coroutineScope {
-        items.map { item ->
+        items.map { pick ->
             async {
-                val link=item.web ?: return@async null
+                val link=pick.entry.web ?: return@async null
                 try {
-                    item.copy(article=load(link))
+                    val article=load(link)
+                    val body=article.getString("text")
+                    // Ignore punctuation and wrapping differences between the index and the live page.
+                    if (!body.contains(pick.evidence) && !body.searchable().contains(pick.evidence,ignoreCase=true)) return@async null
+                    pick.entry.copy(article=article)
                 } catch (e:CancellationException) { throw e }
                 catch (_:Exception) { null }
             }
@@ -116,18 +135,16 @@ class Recommendations(private val context:Context) {
             .remove("note:$source").remove("login:$source").remove("seen:$source").apply()
         work.cancelUniqueWork(source)
         queue.discardBefore(source,revision(source))
-        if (source==TOPICS) queue.discardBefore(LEGACY_TOPICS,revision(source))
         File(context.cacheDir,"$source.json").delete()
     }
     fun enqueue(source:String,force:Boolean=false) {
         if (!enabled(source)) return
-        val reuse=!force && prefs.contains("date:$source") &&
-            (!prefs.getBoolean("daily",true) || prefs.getString("date:$source",null)==today())
-        if (reuse && (source!=TOPICS || prefs.getBoolean("topicsChecked",false))) return
+        if (!force && prefs.contains("date:$source") &&
+            (!prefs.getBoolean("daily",true) || prefs.getString("date:$source",null)==today())) return
         val request=OneTimeWorkRequestBuilder<FeedWorker>()
             .addTag(ResearchWorker.TAG).addTag("op:$source")
             .addTag("label:"+if (source==ZHIHU) "知乎推荐" else "主题推荐")
-            .setInputData(workDataOf("source" to source,"revision" to revision(source),"reuse" to reuse))
+            .setInputData(workDataOf("source" to source,"revision" to revision(source)))
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
         work.enqueueUniqueWork(source,ExistingWorkPolicy.KEEP,request)
     }
@@ -156,10 +173,6 @@ class Recommendations(private val context:Context) {
             return
         }
         val edit=prefs.edit().putString("date:$source",today()).putString("note:$source",note).putBoolean("login:$source",login)
-        if (source==TOPICS) {
-            edit.putBoolean("topicsChecked",true)
-            queue.discardBefore(LEGACY_TOPICS,rev+1)
-        }
         edit.apply()
     }
 }
@@ -182,9 +195,20 @@ internal fun feedPayload(role:Role,system:String,content:String):JSONObject {
     return payload
 }
 
-internal fun topicPayload(prompt:String,topics:String):JSONObject =
-    feedPayload(Role.TOPICS,prompt+" 仅输出 JSON 数组，按推荐优先级排列，每项包含实际来源 url 和一句话 summary。",
-        "日期 "+LocalDate.now()+"，主题 "+topics)
+internal fun topicPayload(prompt:String,topics:String):JSONObject {
+    // The selection contract applies to saved and feedback-optimized prompts too.
+    val selection="""
+        最终选文以深度优先，日期只是检索参考。即使之前的偏好强调当天，也应纳入仍然有效的经典文章。围绕原理、实证、争议和实践问题检索，看到热点请追溯其论文、原始报告、技术文档或深度调查。
+        淘汰只说「发生了什么」的简讯、通稿、预告、转载和拼盘。新闻只有提供独家材料、因果分析或可检验的数据比较才入选。
+        同一事件只留信息最丰富的原文，除非另一篇有独立证据或不同论证。不要用字数、数字数量或媒体名代替质量判断。
+        只选有可读 HTML 正文且能说明具体收获的来源。宁缺毋滥，没有合适的返回 []。
+        仅输出 JSON 数组，按阅读价值从高到低排列。每项包含以下三个字符串字段：
+        url 原样复制检索来源的 HTTPS 地址。
+        summary 用一句中文直接讲清具体结论和支撑它的方法、数据或实例。不要重复标题、泛泛评语或「本文介绍了」。
+        evidence 从该来源原文中原样摘取支撑结论的一小段连续文字，保留原文语言，约 12 至 30 字。不得用标题、站名或自拟转述。
+    """.trimIndent()
+    return feedPayload(Role.TOPICS,prompt+"\n"+selection,"日期 "+LocalDate.now()+"，主题 "+topics)
+}
 
 class FeedWorker(ctx:Context,params:WorkerParameters):CoroutineWorker(ctx,params) {
     private val rec=Recommendations(ctx)
@@ -239,36 +263,33 @@ class FeedWorker(ctx:Context,params:WorkerParameters):CoroutineWorker(ctx,params
     }
 
     override suspend fun doWork():Result = withContext(Dispatchers.IO) {
-        if (revision!=rec.revision(source) || !rec.enabled(source)) return@withContext Result.success()
+        // A legacy cache-only job must not become a paid search after upgrading.
+        if (inputData.getBoolean("reuse",false) || revision!=rec.revision(source) || !rec.enabled(source)) return@withContext Result.success()
         if (runAttemptCount>0) return@withContext Result.failure(workDataOf("error" to "推荐更新曾中断，请手动重试。"))
         val seen=ReadingHistory(applicationContext).list().map { feedIdentity(it.optString("key")) }.toSet()
         try {
             val (entries,note) = if (source==ZHIHU) zhihu(seen) else {
-                val reuse=inputData.getBoolean("reuse",false)
                 val topics=rec.prefs.getString("topics","").orEmpty()
                 if (topics.isBlank()) throw ReaderError("请先填写推荐主题")
-                val candidates=if (reuse) {
-                    rec.queue.pending(LEGACY_TOPICS,revision,seen,false,15)
-                } else {
-                    // Wait outside the capacity limit so a single worker slot cannot deadlock.
-                    FeedbackWorker.awaitPending(applicationContext)
-                    setProgress(workDataOf("phase" to "按兴趣主题联网检索"))
-                    val reply=TaskCapacity.run(applicationContext,true) {
-                        val payload=topicPayload(PromptSettings.text(applicationContext,"topics"),topics)
-                        ModelTransport(keys).post(Role.TOPICS,payload,UUID.randomUUID().toString())
-                    }
-                    topicItems(reply)
+                // Wait outside the capacity limit so a single worker slot cannot deadlock.
+                FeedbackWorker.awaitPending(applicationContext)
+                setProgress(workDataOf("phase" to "按兴趣主题检索深度文章"))
+                val reply=TaskCapacity.run(applicationContext,true) {
+                    val payload=topicPayload(PromptSettings.text(applicationContext,"topics"),topics)
+                    ModelTransport(keys).post(Role.TOPICS,payload,UUID.randomUUID().toString())
                 }
-                val items=candidates.distinctBy { feedIdentity(it.key) }.filterNot {
-                    feedIdentity(it.key) in seen || rec.queue.known(source,revision,it.key)
+                val candidates=topicItems(reply)
+                val items=candidates.filterNot {
+                    feedIdentity(it.entry.key) in seen || rec.queue.known(source,revision,it.entry.key)
                 }
-                setProgress(workDataOf("phase" to "读取主题推荐原文"))
+                setProgress(workDataOf("phase" to "核对推荐内容与原文"))
                 val readable=readableTopics(items) { link ->
                     TaskCapacity.run(applicationContext,true) { WebSource.load(link) }
                 }
                 readable to when {
+                    candidates.isEmpty() -> "本批没有入选的深度文章"
                     items.isEmpty() -> "主题暂无新来源"
-                    readable.isEmpty() -> "本批主题链接暂时没有可读取的正文"
+                    readable.isEmpty() -> "本批文章没有可读取且能核对摘要依据的正文"
                     else -> ""
                 }
             }
