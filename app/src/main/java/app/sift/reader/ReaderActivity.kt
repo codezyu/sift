@@ -1329,7 +1329,7 @@ class ReaderActivity : Activity() {
             feed.items=(feed.items+pending).distinctBy { feedIdentity(it.key) }.take(maxOf(feed.items.size,slots))
             val notes = enabled.mapNotNull { prefs.getString("note:$it",null) }.filter { it.isNotBlank() }
             feed.note = when {
-                enabled.isEmpty() -> "在设置 → 推荐管理中选择信息源。"
+                enabled.isEmpty() -> "选择你感兴趣的主题或信息来源。"
                 feed.loading && feed.items.isEmpty() -> "正在准备推荐…"
                 feed.items.isEmpty() && notes.isNotEmpty() -> notes.joinToString("\n")
                 feed.items.isEmpty() -> "暂无新内容"
@@ -1395,7 +1395,12 @@ class ReaderActivity : Activity() {
         else bar.addView(label("搜索结果 · "+list.term,16,clay),LinearLayout.LayoutParams(0,-2,1f))
         if (list!==feed && !list.loading) bar.addView(action("刷新") { fetchCards(list,list.term) })
         panel.addView(bar)
+        val login=list===feed && list.items.isEmpty() && !list.loading && recommendations.enabled(ZHIHU) &&
+            recommendations.prefs.getBoolean("login:$ZHIHU",false)
         if (list.note.isNotEmpty()) panel.addView(label(list.note,14,muted).apply { setPadding(0,dp(10),0,dp(12)) })
+        if (login) panel.addView(primary("登录或验证知乎") {
+            startActivityForResult(Intent(this,ZhihuActivity::class.java),61)
+        })
         for (item in list.items) {
             val z = item.zhihu
             val card = stack().apply {
@@ -1523,6 +1528,7 @@ class ReaderActivity : Activity() {
                 list.started = false
                 list.container = null
             }
+            if (!reading && tab==Tab.HOME) render()
         }
     }
 

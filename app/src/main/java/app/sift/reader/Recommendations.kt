@@ -98,7 +98,7 @@ class Recommendations(private val context:Context) {
     fun revision(source:String)=prefs.getInt("revision:$source",0)
     fun invalidate(source:String) {
         prefs.edit().putInt("revision:$source",revision(source)+1).remove("date:$source")
-            .remove("note:$source").remove("seen:$source").apply()
+            .remove("note:$source").remove("login:$source").remove("seen:$source").apply()
         work.cancelUniqueWork(source)
         queue.discardBefore(source,revision(source))
         File(context.cacheDir,"$source.json").delete()
@@ -131,14 +131,14 @@ class Recommendations(private val context:Context) {
             queue.pending(source,revision(source),keys,hide && source==ZHIHU)
         return mixedFeed(read(ZHIHU),read(TOPICS),hide).take(FEED_BATCH)
     }
-    fun store(source:String,rev:Int,entries:List<FeedEntry>,note:String) {
+    fun store(source:String,rev:Int,entries:List<FeedEntry>,note:String,login:Boolean=false) {
         if (rev!=revision(source) || !enabled(source)) return
         queue.append(source,rev,entries)
         if (rev!=revision(source)) {
             queue.discardBefore(source,revision(source))
             return
         }
-        prefs.edit().putString("date:$source",today()).putString("note:$source",note).apply()
+        prefs.edit().putString("date:$source",today()).putString("note:$source",note).putBoolean("login:$source",login).apply()
     }
 }
 
@@ -227,7 +227,7 @@ class FeedWorker(ctx:Context,params:WorkerParameters):CoroutineWorker(ctx,params
             Result.success()
         } catch (e:CancellationException) { throw e }
         catch (e:LoginNeeded) {
-            rec.store(source,revision,emptyList(),e.message.orEmpty()+" 请前往设置 → 知乎账号。")
+            rec.store(source,revision,emptyList(),e.message.orEmpty(),login=true)
             Result.success()
         } catch (e:Exception) {
             val msg=(e as? ReaderError)?.explanation ?: "推荐加载失败，请检查网络。"
