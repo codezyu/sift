@@ -95,12 +95,18 @@ fn revise(p: &mut Value, text: &str, source: Value) {
 }
 
 fn delete_page(state:&mut Value, id:usize, branch:bool) -> Result<()> {
+    delete_pages(state,&[id],branch)
+}
+
+fn delete_pages(state:&mut Value, ids:&[usize], branch:bool) -> Result<()> {
+    let previous=state["current"].as_u64().map(|n| n as usize);
     let pages = state["pages"].as_array_mut().ok_or("书库无法读取")?;
-    if id >= pages.len() { return Err("页面不存在".into()); }
+    if ids.is_empty() || ids.iter().any(|&i|i>=pages.len()) { return Err("请选择有效书页".into()); }
+    let remove:std::collections::HashSet<_>=ids.iter().copied().collect();
     let mut remap = vec![None;pages.len()];
     let mut retained = Vec::new();
     for (i,mut p) in pages.drain(..).enumerate() {
-        if i == id { continue; }
+        if remove.contains(&i) { continue; }
         if let Some(parent) = p["parent"].as_u64() {
             match remap[parent as usize] {
                 Some(n) => p["parent"] = json!(n),
@@ -130,7 +136,7 @@ fn delete_page(state:&mut Value, id:usize, branch:bool) -> Result<()> {
     }
     let last = retained.len().checked_sub(1);
     *pages = retained;
-    state["current"] = json!(last);
+    state["current"] = json!(previous.and_then(|i|remap[i]).or(last));
     state["epoch"] = json!(state["epoch"].as_u64().unwrap()+1);
     Ok(())
 }
@@ -174,6 +180,25 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
     if req["epoch"] != state["epoch"] { return Err("页面已更新，请重新打开后操作".into()); }
     let id = state["current"].as_u64().unwrap_or(0) as usize;
     if op == "delete" {
+        if let Some(books)=req["books"].as_array() {
+            let pages=state["pages"].as_array().ok_or("书库无法读取")?;
+            let mut ids=Vec::new();
+            for book in books {
+                let n=resolve(pages,book["key"].as_str().ok_or("无效书页")?)?;
+                if pages[n]["head"]!=book["version"] {return Err("书页已更新，请重新确认".into());}
+                ids.push(n);
+            }
+            if req["branch"]==true {
+                let mut all:std::collections::HashSet<_>=ids.iter().copied().collect();
+                for (i,p) in pages.iter().enumerate() {
+                    if p["parent"].as_u64().is_some_and(|n|all.contains(&(n as usize))) {
+                        all.insert(i);
+                    }
+                }
+                if req["treeSize"]!=json!(all.len()) { return Err("研究分支已变化，请重新确认".into()); }
+            }
+            return delete_pages(state,&ids,req["branch"]==true);
+        }
         let n=match req["book"].as_str() {
             Some(key)=>resolve(state["pages"].as_array().unwrap(),key)?,
             None=>id
@@ -573,6 +598,28 @@ mod tests {
         run(&mut db,&json!({"op":"edit","epoch":2,"text":"变更"})).unwrap();
         req["taskId"]=json!("cd");
         assert!(run(&mut db,&req).is_err());
+    }
+
+    #[test]
+    fn batch_delete_rechecks_every_version_and_preserves_children() {
+        let mut s=branch();
+        apply(&mut s,&json!({"op":"new","epoch":1,"text":"第二篇"})).unwrap();
+        let mut req=json!({"op":"delete","epoch":2,"books":[{"key":"revision:0","version":0},
+            {"key":"revision:1","version":1}],"branch":true,"treeSize":2});
+        let before=s.clone();
+        assert!(apply(&mut s,&req).is_err());
+        assert_eq!(s,before);
+        req["books"][1]["version"]=json!(0);
+        assert!(apply(&mut s,&req).is_err());
+        let mut tree=s.clone();
+        req["treeSize"]=json!(3);
+        apply(&mut tree,&req).unwrap();
+        assert_eq!(tree["pages"],json!([]));
+        req["branch"]=json!(false);
+        apply(&mut s,&req).unwrap();
+        assert_eq!(s["pages"].as_array().unwrap().len(),1);
+        assert!(s["pages"][0]["parent"].is_null());
+        assert_eq!(s["pages"][0]["title"],"研究");
     }
 
     #[test]

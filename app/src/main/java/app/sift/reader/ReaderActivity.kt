@@ -1727,14 +1727,20 @@ class ReaderActivity : Activity() {
                             if (selecting) line.addView(label(if (key in selectedBooks) "✓  " else "○  ",20,clay))
                             line.addView(copy,LinearLayout.LayoutParams(0,-2,1f))
                             if (!selecting) line.addView(action("⋯") {
-                                AlertDialog.Builder(this).setTitle(title).setItems(arrayOf("编辑标签","选择本篇参与融合","删除书页")) { _,choice ->
+                                AlertDialog.Builder(this).setTitle(title).setItems(arrayOf("编辑标签","选择本篇参与融合")) { _,choice ->
                                     when(choice) {
                                         0 -> labelBooks(listOf(key),bookTags)
                                         1 -> chooseBook(key)
-                                        else -> deletePage(n)
                                     }
                                 }.show()
                             }.apply { contentDescription="管理 "+title })
+                            if (!selecting) line.addView(ImageButton(this).apply {
+                                setImageResource(R.drawable.remove_book)
+                                setBackgroundColor(Color.TRANSPARENT)
+                                setColorFilter(clay)
+                                contentDescription="删除书页 "+title
+                                setOnClickListener { deletePage(n) }
+                            },dp(48),dp(48))
                             line.setOnClickListener { if (selecting) chooseBook(key) else open(n) }
                             line.setOnLongClickListener { chooseBook(key); true }
                             shelf.addView(line)
@@ -1839,9 +1845,17 @@ class ReaderActivity : Activity() {
         root.addView(rule(),-1,1)
         if (selecting && tab==Tab.LIBRARY) {
             val bar=stack(true).apply { gravity=Gravity.CENTER }
-            bar.addView(action("已选 "+selectedBooks.size+" 篇") { finishSelection() })
-            bar.addView(action("管理标签") { labelBooks(selectedBooks.toList(),emptyList()) })
-            bar.addView(action("融合两篇") { combineBooks() })
+            fun bulk(name:String,click:()->Unit) {
+                bar.addView(action(name,click).apply { setPadding(0,0,0,0) },LinearLayout.LayoutParams(0,-2,1f))
+            }
+            bulk("已选 "+selectedBooks.size) { finishSelection() }
+            bulk("管理标签") { labelBooks(selectedBooks.toList(),emptyList()) }
+            bulk("融合两篇") { combineBooks() }
+            bulk("删除") {
+                val chosen=(0 until pages.length()).filter { bookKey(pages.getJSONObject(it),it) in selectedBooks }
+                if (chosen.isEmpty() || chosen.size!=selectedBooks.size) message("请重新选择书页")
+                else confirmDelete(chosen)
+            }
             root.addView(bar)
             setContentView(root)
             body.post { body.scrollTo(0,offsets[Tab.LIBRARY] ?: 0) }
@@ -1972,20 +1986,32 @@ class ReaderActivity : Activity() {
             }.show()
     }
 
-    private fun deletePage(index:Int=id) {
-        val target=pages.getJSONObject(index)
-        val tree=mutableSetOf(index)
-        for (i in index+1 until pages.length()) {
+    private fun deletePage(index:Int=id) = confirmDelete(listOf(index))
+
+    private fun confirmDelete(indices:List<Int>) {
+        val roots=indices.toSet()
+        val tree=roots.toMutableSet()
+        for (i in 0 until pages.length()) {
             if (pages.getJSONObject(i).optInt("parent",-1) in tree) tree.add(i)
         }
-        val cascade=CheckBox(this).apply { text="同时删除全部 "+(tree.size-1)+" 个子页" }
-        AlertDialog.Builder(this).setTitle("删除书页？")
-            .setMessage("将永久删除《"+target.getString("title")+"》及其历史版本。"+
-                if (tree.size>1) "默认保留子页，直接子页会成为独立文章。" else "此操作无法撤销。")
-            .apply { if (tree.size>1) setView(cascade) }
+        val refs=org.json.JSONArray()
+        val titles=indices.map { i ->
+            val item=pages.getJSONObject(i)
+            refs.put(JSONObject().put("key",bookKey(item,i)).put("version",item.getInt("head")))
+            "《"+item.getString("title")+"》"
+        }
+        val count=tree.size-roots.size
+        val cascade=CheckBox(this).apply { text="同时删除全部 $count 个子页" }
+        val form=stack().apply { setPadding(dp(22),dp(12),dp(22),0) }
+        form.addView(label(titles.joinToString("\n"),17))
+        form.addView(label("所选书页和历史版本将永久删除，无法撤销。"+
+            if (count>0) "默认保留子页，直接子页将成为独立文章。" else "",15,muted).apply { setPadding(0,dp(12),0,0) })
+        if (count>0) form.addView(cascade)
+        AlertDialog.Builder(this).setTitle("删除 "+roots.size+" 篇书页？")
+            .setView(ScrollView(this).apply { addView(form) })
             .setNegativeButton("取消",null)
             .setPositiveButton("删除") { _,_ -> request("delete",JSONObject().put("branch",cascade.isChecked)
-                .put("book",bookKey(target,index)).put("expectedHead",target.getInt("head"))) }
+                .put("books",refs).put("treeSize",tree.size)) }
             .show()
     }
 
