@@ -236,7 +236,7 @@ internal class Organizer(
             if (submit(op,args)) dialog.dismiss()
         }.show()
     }
-    fun show() {
+    fun show():Dialog {
         val main=group().apply { setBackgroundColor(paper); fitsSystemWindows=true; setPadding(dp(13),0,dp(13),dp(6)) }
         val top=group(true)
         even(top,"取消") { exit() }
@@ -270,5 +270,6 @@ internal class Organizer(
         dialog.show()
         val target=doc.parts.indexOfFirst { doc.focus?.contains(it.start)==true }
         if (target>=0) scroller.post { scroller.scrollTo(0,lines.getChildAt(target).top) }
+        return dialog
     }
 }

@@ -46,29 +46,32 @@ pub(super) fn draft(text:&str, entries:&Value, only:bool) -> Result<Draft> {
     let mut cursor=0;
     let mut length=0;
     let mut gap=false;
+    let mut selected_end=0;
     for (a,b,kind) in ranges(text,entries)? {
         if !only {
             let mut between=&text[cursor..a];
-            if gap && between.starts_with("\n\n") { between=&between[2..]; }
+            if gap { between=between.trim_start_matches(['\r','\n']); }
             append(&mut result,between,"plain",&mut length);
             gap=false;
         }
         if kind=="delete" {
-            gap=cursor==0 && a==0 || result.text.ends_with("\n\n");
+            gap=result.text.is_empty() || result.text.ends_with('\n');
         } else {
-            if only && !result.text.is_empty() && a>cursor {
-                append(&mut result,"\n\n","plain",&mut length);
+            if only && selected_end>0 && a>selected_end {
+                let separator=&text[selected_end..a];
+                append(&mut result,if separator.trim().is_empty() { separator } else { "\n\n" },"plain",&mut length);
             }
+            selected_end=b;
             append(&mut result,&text[a..b],kind,&mut length);
         }
         cursor=b;
     }
     if !only {
         let tail=&text[cursor..];
-        if gap && tail.is_empty() && result.text.ends_with("\n\n") {
-            result.text.truncate(result.text.len()-2);
+        if gap && tail.trim().is_empty() && result.text.ends_with('\n') {
+            result.text.truncate(result.text.trim_end_matches(['\r','\n']).len());
         } else {
-            append(&mut result,if gap {tail.strip_prefix("\n\n").unwrap_or(tail)} else {tail},"plain",&mut length);
+            append(&mut result,if gap {tail.trim_start_matches(['\r','\n'])} else {tail},"plain",&mut length);
         }
     }
     if result.text.trim().is_empty() { return Err("至少保留一段有效文字".into()); }
@@ -123,6 +126,17 @@ pub(super) fn replace(p:&mut Value,a:usize,b:usize,replacement:&str,source:Value
 // Model input contains only editable gaps. Locked and retained material is
 // inserted locally and never depends on the model reproducing it.
 fn split(p:&Value,req:&Value) -> Result<(Vec<String>,Vec<(String,String)>)> {
+    if !current(p).is_null() {
+        let incoming=ranges(body(p),&req["marks"])?;
+        for (a,b,kind) in ranges(body(p),current(p))? {
+            if kind!="lock" { continue; }
+            let mut covered=a;
+            for &(start,end,action) in &incoming {
+                if action=="lock" && start<=covered && end>covered { covered=end; }
+            }
+            if covered<b { return Err("请先应用解锁标记，再进行 AI 整理".into()); }
+        }
+    }
     let clean=draft(body(p),&req["marks"],false)?;
     let mut gaps=Vec::new();
     let mut fixed=Vec::new();
@@ -203,6 +217,15 @@ mod tests {
         let result=tidy(&p,&req).unwrap();
         assert_eq!(result.text,"甲📚\n\n丙\n\n改写");
         assert_eq!(result.marks[1]["kind"],"lock");
+    }
+
+    #[test]
+    fn active_locks_cannot_be_omitted_from_ai_plan() {
+        let mut p=page("标题","第一行\n第二行\n第三行");
+        let ranges=json!([{"start":4,"end":7,"kind":"delete"}]);
+        assert_eq!(draft(body(&p),&ranges,false).unwrap().text,"第一行\n第三行");
+        p["versions"][0]["marks"]=json!([{"start":0,"end":3,"kind":"lock"}]);
+        assert!(editable(&p,&json!({"marks":[]})).is_err());
     }
 
     #[test]
