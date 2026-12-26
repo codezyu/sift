@@ -1,0 +1,89 @@
+package app.sift.reader
+
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import app.sift.bridge.dispatch
+import org.json.JSONObject
+import org.junit.Test
+
+class BookFlowTest {
+    private fun find(view:View, value:String):TextView? {
+        if (view is TextView && view.text.toString()==value && view.isShown) return view
+        if (view is ViewGroup) for (n in 0 until view.childCount) {
+            find(view.getChildAt(n),value)?.let { return it }
+        }
+        return null
+    }
+    @Test fun openFromShelfAndReturnWithoutSending() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val path=context.filesDir.resolve("reading-demo.db").path
+        fun run(data:String)=JSONObject(dispatch(path,data))
+        val first=run("""{"op":"read"}""")
+        // Only create a fixture in the empty emulator database.
+        if (first.getJSONArray("pages").length()!=0) return
+        val title="书库测试 · 潮汐锁定"
+        val body="$title\n\n潮汐锁定和月球自转。"
+        val book=run(JSONObject().put("op","new").put("epoch",first.getLong("epoch")).put("text",body).toString())
+        val key=bookKey(book.getJSONArray("pages").getJSONObject(0),0)
+        try {
+            ActivityScenario.launch(ReaderActivity::class.java).use { screen ->
+                fun wait(label:String,press:Boolean=false) {
+                    val deadline=SystemClock.elapsedRealtime()+5000
+                    do {
+                        var ok=false
+                        screen.onActivity { activity ->
+                            val labelView=find(activity.window.decorView,label) ?: return@onActivity
+                            if (press) {
+                                var node:View=labelView
+                                while(!node.isClickable) node=node.parent as View
+                                check(node.performClick())
+                            }
+                            ok=true
+                        }
+                        if (ok) return
+                        Thread.sleep(80)
+                    } while (SystemClock.elapsedRealtime()<deadline)
+                    error("Missing $label")
+                }
+                wait("书库",true)
+                wait("未分类",true)
+                wait(title,true)
+                wait(body)
+                Thread.sleep(240)
+                fun touch(action:Int) {
+                    screen.onActivity { host ->
+                        val article=find(host.window.decorView,body) as ReadingText
+                        val now=SystemClock.uptimeMillis()
+                        val event=MotionEvent.obtain(now,now,action,article.layout.getPrimaryHorizontal(1)+2,article.totalPaddingTop+5f,0)
+                        article.dispatchTouchEvent(event)
+                        event.recycle()
+                    }
+                }
+                touch(MotionEvent.ACTION_DOWN)
+                Thread.sleep(android.view.ViewConfiguration.getLongPressTimeout()+250L)
+                touch(MotionEvent.ACTION_UP)
+                Thread.sleep(200)
+                screen.onActivity { host ->
+                    val article=find(host.window.decorView,body) as ReadingText
+                    check(article.selectedRange!=null)
+                    val panel=checkNotNull(article.visiblePanel)
+                    check(find(panel,"原选区")!=null && find(panel,"直接解答")!=null && find(panel,"联网深搜")!=null)
+                    check(find(panel,"开始深搜")==null)
+                    check(article.clearRange())
+                    host.onBackPressed()
+                }
+                wait("我的书库")
+                check(run("""{"op":"read"}""").getJSONArray("pages").length()==1)
+            }
+        } finally {
+            val state=run("""{"op":"read"}""")
+            run(JSONObject().put("op","delete").put("epoch",state.getLong("epoch")).put("book",key).toString())
+            ReadingHistory(context).remove(key)
+        }
+    }
+}

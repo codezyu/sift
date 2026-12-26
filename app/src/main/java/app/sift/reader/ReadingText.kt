@@ -33,6 +33,7 @@ internal class ReadingText(context: Context) : TextView(context) {
     private var moved = false
     private var drag = 0
     private var popup:PopupWindow? = null
+    internal val visiblePanel get() = popup?.takeIf { it.isShowing }?.contentView
     private val character by lazy { BreakIterator.getCharacterInstance(Locale.CHINESE) }
     private val word by lazy { BreakIterator.getWordInstance(Locale.CHINESE) }
     var researchPanel: ((Int,Int,Boolean)->View?)? = null
