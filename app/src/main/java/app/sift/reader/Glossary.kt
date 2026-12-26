@@ -31,7 +31,8 @@ class Glossary(private val ctx:Context, private val scope:CoroutineScope,private
     }
     fun visit(text:String,offset:Int) {
         if (!options.prefetch && !options.gloss) return
-        val start=text.lastIndexOf("\n\n",(offset-2).coerceAtLeast(0)).let { if (it<0) 0 else it+2 }
+        val paragraph=text.lastIndexOf("\n\n",(offset-2).coerceAtLeast(0)).let { if (it<0) 0 else it+2 }
+        val start=paragraph+(offset-paragraph).coerceAtLeast(0)/1800*1800
         val chunk=text.substring(start,minOf(text.length,start+2000)).split("\n\n").take(3).joinToString("\n\n").trim()
         if (chunk.length<8 || lastChunk==chunk) return
         lastChunk=chunk

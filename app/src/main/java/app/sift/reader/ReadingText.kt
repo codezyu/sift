@@ -56,7 +56,14 @@ if (adopt!=null) "采纳选中" else null,"复制","全选")
 
     private val hold = Runnable {
         if (layout==null || moved || text.isEmpty() || !isAttachedToWindow) return@Runnable
-        val offset=getOffsetForPosition(downX,downY).coerceIn(0,text.length-1)
+        val line=layout.getLineForVertical((downY-totalPaddingTop).toInt())
+        if (downY<totalPaddingTop || downY>height-totalPaddingBottom ||
+            downX<layout.getLineLeft(line)+totalPaddingLeft || downX>layout.getLineRight(line)+totalPaddingLeft) return@Runnable
+        val hit=getOffsetForPosition(downX,downY)
+        val offset=(if (hit>0 && x(hit)>downX && layout.getLineForOffset(hit)==line) hit-1 else hit)
+            .coerceIn(0,text.length-1)
+        if (text is android.text.Spanned && (text as android.text.Spanned)
+                .getSpans(offset,offset+1,android.text.style.ImageSpan::class.java).isNotEmpty()) return@Runnable
         val value=text.toString()
         word.setText(value)
         character.setText(value)

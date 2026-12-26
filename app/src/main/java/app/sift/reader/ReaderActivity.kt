@@ -518,15 +518,32 @@ class ReaderActivity : Activity() {
             form.addView(label("整理时仅发送当前路径的标题、问题和各页开头片段至 OpenCode Go。",13,muted))
             form.addView(label(local,16).apply { setPadding(0,dp(14),0,0); setLineSpacing(0f,1.35f) })
             form.addView(later)
+            val rootKey=bookKey(pages.getJSONObject(path.first()),path.first())
+            val recentKey=positions.getString("branch:$rootKey",null)
+            val last=(0 until pages.length()).firstOrNull { n ->
+                n!=current && bookKey(pages.getJSONObject(n),n)==recentKey && Journey.path(pages,n).firstOrNull()==path.first()
+            }
+            val owners=path.map { n -> ResearchWorker.owner(bookKey(pages.getJSONObject(n),n)) }
+            visibleTasks.filter { work ->
+                "op:research" in work.tags && work.state!=WorkInfo.State.SUCCEEDED && owners.any { it in work.tags }
+            }.forEach { work ->
+                val name=work.tags.firstOrNull { it.startsWith("label:") }?.removePrefix("label:").orEmpty()
+                val status=if (work.state==WorkInfo.State.FAILED) "未完成" else "等待回答"
+                form.addView(action("$status · $name") { taskDetail(work) })
+            }
             val related=(0 until pages.length()).filter { n ->
                 n!=current && positions.getBoolean("later:"+bookKey(pages.getJSONObject(n),n),false) &&
                     Journey.path(pages,n).firstOrNull()==path.first()
             }
             val dialog=AlertDialog.Builder(this).setTitle("回顾思路")
                 .setView(ScrollView(this).apply { addView(form) })
-                .setPositiveButton("继续阅读") { _,_ -> if (!reading) open(current) }
+                .setPositiveButton("继续阅读") { _,_ -> if (!reading || current!=id) open(current) }
                 .setNeutralButton("查看路径") { _,_ -> pathDialog(current) }
                 .setNegativeButton("关闭",null).create()
+            if (last!=null) form.addView(action("上次深入 · "+pages.getJSONObject(last).getString("title")) {
+                dialog.dismiss()
+                pathDialog(last,true)
+            })
             for (n in related) form.addView(action("待研究 · "+pages.getJSONObject(n).getString("title")) {
                 dialog.dismiss()
                 open(n)
@@ -603,6 +620,11 @@ class ReaderActivity : Activity() {
         val layer=FrameLayout(this)
         root.addView(layer,LinearLayout.LayoutParams(-1,0,1f))
         val bar = stack(true)
+        if (child && !readingSource && jumpQuote==null) {
+            val first=Journey.path(pages,id).first()
+            val rootKey=bookKey(pages.getJSONObject(first),first)
+            positions.edit().putString("branch:$rootKey",bookKey(page,id)).apply()
+        }
         if (options.automatic && !child && !original) bar.addView(action("仅本次手动") { options.once=true; message("下一次选词会先显示面板") })
         bar.setPadding(dp(10),dp(4),dp(10),dp(4))
         bar.addView(action("‹ 返回") { onBackPressed() }.apply {
@@ -860,7 +882,6 @@ class ReaderActivity : Activity() {
             lastMovement=android.os.SystemClock.uptimeMillis()
             observeArea()
         }
-        reader.post { if (activeText===article) observeArea() }
         positionKey = if (preview != null) "" else scrollKey(original)
         val saved = positions.getInt(positionKey,0)
         if (original) {
@@ -914,6 +935,7 @@ class ReaderActivity : Activity() {
                 val line = layout.getLineForOffset(notes.displayOffset(source.getInt("start")))
                 reader.scrollTo(0,article.top + layout.getLineTop(line) - dp(90))
             } else reader.scrollTo(0,saved)
+            observeArea()
         }
     }
 
