@@ -95,6 +95,7 @@ class TabsTest {
                 it.window.decorView.findViewsWithText(buttons,"搜索",View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
                 check(buttons.single().performClick())
             }
+            expect("转到联网搜索",true)
             expect("联网搜索")
             expect("知乎站内搜索")
             scenario.onActivity {
