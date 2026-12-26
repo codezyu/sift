@@ -769,8 +769,7 @@ class ReaderActivity : Activity() {
             feed.note = when {
                 enabled.isEmpty() -> "在设置 → 推荐管理中选择信息源。"
                 feed.loading -> "后台更新中，可继续阅读"
-                feed.items.isEmpty() && notes.isNotEmpty() -> notes.joinToString("
-")
+                feed.items.isEmpty() && notes.isNotEmpty() -> notes.joinToString("\n")
                 feed.items.isEmpty() -> "暂无新内容"
                 else -> ""
             }
