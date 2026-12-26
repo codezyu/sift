@@ -94,6 +94,22 @@ class ReadingNotes(val body:String, children:List<Pair<Int,JSONObject>>, density
         (position-it.begin).coerceIn(0,it.end-it.begin)
     }
     fun displayOffset(position:Int):Int = position+inserts.filter { it.anchor<position }.sumOf { it.end-it.begin }
+    fun markProtected(marks:JSONArray?) {
+        if (marks==null) return
+        for (i in 0 until marks.length()) {
+            val mark=marks.getJSONObject(i)
+            val color=if (mark.getString("kind")=="lock") Mark.LOCK.tint else Mark.KEEP.tint
+            var start=mark.getInt("start")
+            val end=mark.getInt("end")
+            if (start !in 0 until end || end>body.length) continue
+            for (boundary in inserts.map { it.anchor }.filter { it>start && it<end }.distinct()+end) {
+                val from=displayOffset(start)+inserts.filter { it.anchor==start }.sumOf { it.end-it.begin }
+                display.setSpan(BackgroundColorSpan(color),from,displayOffset(boundary),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                start=boundary
+            }
+        }
+    }
+
     fun markChanges(old:String,start:Int,length:Int) {
         val end = start+length
         val priorEnd = old.length-(body.length-end)

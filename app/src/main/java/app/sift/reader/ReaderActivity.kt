@@ -334,7 +334,7 @@ class ReaderActivity : Activity() {
         if (op=="import") args.put("approved",comments.approved())
         if (op=="search") getSystemService(android.view.inputmethod.InputMethodManager::class.java)
             .hideSoftInputFromWindow(window.decorView.windowToken,0)
-        val remote = op in setOf("search","research","adopt","summary","combine")
+        val remote = op in setOf("search","research","adopt","summary","combine","tidy","rewrite")
         if (remote) {
             val sessionKey = if (op=="search" || op=="combine") java.util.UUID.randomUUID().toString() else {
                 var root = page
@@ -355,6 +355,10 @@ class ReaderActivity : Activity() {
             val search = !args.optBoolean("direct") && (op == "search" || op == "research")
             try {
                 val service = if (search && !args.has("searchMessage")) Service.SEARCH else Service.ANALYSIS
+                if (args.optBoolean("verify") && keys.pool(Service.SEARCH).names.isEmpty()) {
+                    message("联网核实需要 DeepSeek 搜索密钥")
+                    return
+                }
                 if (keys.pool(service).names.isEmpty()) {
                     message("请先在设置中添加 " + service.title + " 密钥")
                     return
@@ -366,8 +370,9 @@ class ReaderActivity : Activity() {
         savePosition()
         args.put("op",op).put("askedAt",System.currentTimeMillis())
         if (!args.has("epoch")) args.put("epoch",state.optLong("epoch"))
-        if (op in setOf("edit","delete","undo") && !args.has("expectedHead")) args.put("expectedHead",page.getInt("head"))
+        if (op in setOf("edit","curate","replace","setSummary","delete","undo") && !args.has("expectedHead")) args.put("expectedHead",page.getInt("head"))
         if (remote) {
+            if (op=="tidy" || op=="rewrite") args.put("taskLabel",(if(op=="tidy") "整理 · " else "改写 · ")+page.getString("title"))
             if (op=="adopt") args.put("taskLabel","采纳 · "+page.getString("title"))
             busy = false
             if (op !in setOf("search","combine") && preview == null) {
@@ -447,6 +452,10 @@ class ReaderActivity : Activity() {
                         message("已加入书库")
                     }
                     if (op=="setSummary") positions.edit().putInt(scrollKey(false),0).apply()
+                    if (op=="curate" || op=="replace") {
+                        toolsVisible=true
+                        message("已保存新版本，可撤销")
+                    }
                     render(op == "openTask" && version.optString("taskId") == args.optString("resultId"))
                 }
             } catch (e: CancellationException) {
@@ -727,6 +736,7 @@ class ReaderActivity : Activity() {
         val notes = ReadingNotes(if (original) page.getString("original") else version.getString("text"),
             children,resources.displayMetrics.density,source)
         currentNotes=notes
+        if (!original) notes.markProtected(version.optJSONArray("marks"))
         val text = notes.display
         val article = ReadingText(this).apply {
             setText(text,TextView.BufferType.SPANNABLE)
@@ -810,10 +820,11 @@ class ReaderActivity : Activity() {
         }
         content.addView(article)
         notice(content)
-        if (source != null && !original && positions.getBoolean("highlight",true)) {
+        val change = version.optJSONObject("change") ?: source
+        if (change != null && !original && positions.getBoolean("highlight",true)) {
             val previous = page.getJSONArray("versions").getJSONObject(version.getInt("previous")).getString("text")
-            val start = source.getInt("start")
-            val length = source.getInt("length")
+            val start = change.getInt("start")
+            val length = change.getInt("length")
             scope.launch {
                 withContext(Dispatchers.Default) { notes.markChanges(previous,start,length) }
                 val live = article.text as? Spannable ?: return@launch
@@ -843,6 +854,9 @@ class ReaderActivity : Activity() {
                     }
                 })
             }
+        }
+        if (!original) version.optJSONObject("verification")?.let { info ->
+            content.addView(action("查看本次核实来源") { showSources(info) })
         }
         if (page.has("evidence")) {
             val notes = page.getJSONObject("evidence")
@@ -892,7 +906,7 @@ class ReaderActivity : Activity() {
                 request("setSummary",JSONObject().put("whole",true))
             }) else if (child) foot.addView(action("整篇采纳") { request("adopt",JSONObject().put("whole",true)) })
             if (!version.isNull("previous")) foot.addView(action("撤销") { request("undo") })
-            if (preview == null) foot.addView(action("编辑") { edit(false) })
+            if (preview == null) foot.addView(action("整理") { organize() })
             else foot.addView(action("生成摘要") {
                 request("summary",JSONObject().put("whole",true).put("question","文章摘要"))
             })
@@ -1113,6 +1127,18 @@ class ReaderActivity : Activity() {
         }
         option(more,"取消") { close() }
         form.addView(more)
+        if (article!=null && !whole && answerIndex<0 && preview==null && !original) {
+            val editing=stack(true)
+            option(editing,"标记与整理") {
+                close()
+                organize(selected.first until selected.second)
+            }
+            option(editing,"修改选中") {
+                close()
+                editSelection(selected.first,selected.second)
+            }
+            form.addView(editing)
+        }
         return ScrollView(this).apply {
             background=android.graphics.drawable.GradientDrawable().apply {
                 cornerRadius=dp(14).toFloat()
@@ -1431,7 +1457,65 @@ class ReaderActivity : Activity() {
         dialog.show()
     }
 
+    private fun editSelection(start:Int,end:Int) {
+        val text=version.getString("text")
+        val excerpt=text.substring(start,end)
+        val marks=version.optJSONArray("marks")
+        if ((0 until (marks?.length() ?: 0)).any { i ->
+            val m=marks!!.getJSONObject(i)
+            m.getString("kind")=="lock" && m.getInt("start")<end && m.getInt("end")>start
+        }) { message("请先在整理模式中解锁并应用标记"); return }
+        val args=JSONObject().put("start",start).put("end",end).put("expectedHead",page.getInt("head"))
+        val form=stack().apply { setPadding(dp(22),dp(8),dp(22),0) }
+        form.addView(label(excerpt,15,muted).apply { maxLines=5; ellipsize=android.text.TextUtils.TruncateAt.END })
+        val instruction=EditText(this).apply { hint="例如，压缩到两句话，保留数字"; minLines=2; maxLines=5 }
+        val verify=CheckBox(this).apply { this.text="先联网核实（额外调用 DeepSeek）" }
+        form.addView(instruction)
+        form.addView(verify)
+        form.addView(label("只替换上述选区。默认只把这段文字和修改要求发送给 OpenCode Go。",13,muted))
+        val dialog=AlertDialog.Builder(this).setTitle("修改选中").setView(ScrollView(this).apply { addView(form) })
+            .setNegativeButton("取消",null)
+            .setNeutralButton("我来修改") { _,_ ->
+                input("替换选区",excerpt,"保存") { value -> request("replace",args.put("text",value)) }
+            }.setPositiveButton("AI 改写",null).show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val q=instruction.text.toString().trim()
+            if (q.isEmpty()) { instruction.error="请输入修改要求"; return@setOnClickListener }
+            if (!canSubmitEdits(verify.isChecked)) return@setOnClickListener
+            dialog.dismiss()
+            request("rewrite",args.put("question",q).put("verify",verify.isChecked))
+        }
+    }
+
+    private fun canSubmitEdits(verify:Boolean=false):Boolean {
+        val ready=runCatching { keys.pool(Service.ANALYSIS).names.isNotEmpty() &&
+            (!verify || keys.pool(Service.SEARCH).names.isNotEmpty()) }.getOrDefault(false)
+        if (!ready) message(if (verify) "请先配置分析和搜索渠道" else "请先在设置中配置 OpenCode Go")
+        return ready
+    }
+
+    private fun organize(focus:IntRange?=null) {
+        if (preview!=null || original || busy) return
+        val head=page.getInt("head")
+        val doc=Paragraphs(version.getString("text"),version.optJSONArray("marks"),focus)
+        Organizer(this,doc,page.has("parent"),page.optBoolean("summary"),{ op,args ->
+            if (busy || page.getInt("head")!=head) {
+                message("页面已变化，请重新打开整理")
+                false
+            } else if (op in setOf("tidy","adopt") && !canSubmitEdits()) false
+            else {
+                request(op,args.put("expectedHead",head))
+                true
+            }
+        },::editSelection).show()
+    }
+
     private fun edit(create: Boolean) {
+        if (!create && (version.optJSONArray("marks")?.length() ?: 0)>0) {
+            message("此页已有保护标记，长按段落可修改文字")
+            organize()
+            return
+        }
         input(if (create) "新书页" else "编辑正文",
             if (create) "" else version.getString("text"),"保存") {
             request(if (create) "new" else "edit",JSONObject().put("text",it))
@@ -1939,6 +2023,10 @@ class ReaderActivity : Activity() {
     private fun menu() {
         val items = mutableListOf("新建书页","查看原始版本","版本历史","探索树","生成文章摘要","删除书页",
             if (positions.getBoolean("highlight",true)) "隐藏融合标记" else "显示融合标记")
+        if (!original) {
+            items.add("整理文章")
+            items.add("手动编辑正文")
+        }
         if (!page.has("parent")) items.add("编辑标签")
         AlertDialog.Builder(this).setItems(items.toTypedArray()) { _,i ->
             when (i) {
@@ -1953,7 +2041,11 @@ class ReaderActivity : Activity() {
                     }.show()
                 }
                 4 -> request("summary",JSONObject().put("whole",true).put("question","文章摘要"))
-                7 -> tagDialog(false)
+                7,8,9 -> when(items[i]) {
+                    "整理文章" -> organize()
+                    "手动编辑正文" -> edit(false)
+                    else -> tagDialog(false)
+                }
                 5 -> deletePage()
                 6 -> {
                     savePosition()
