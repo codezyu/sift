@@ -1,0 +1,44 @@
+name: Sift · 更新 Release 下载链接
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+  # A manual run updates the latest release without rebuilding or signing the APK.
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  links:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Add version-specific APK links to the release and job summary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          target=latest
+          if [[ -n "$TAG" ]]; then target="tags/$TAG"; fi
+          gh api "repos/$GITHUB_REPOSITORY/releases/$target" > release.json
+          tag=$(jq -er '.tag_name' release.json)
+          asset() {
+            jq -er --arg name "$1" '.assets[] | select(.name == $name) | .browser_download_url' release.json
+          }
+          apk=$(asset Sift.apk)
+          checksum=$(asset Sift.apk.sha256)
+          printf '[加速下载 APK（GH-Proxy）](https://gh-proxy.com/%s) · [GitHub 直链](%s) · [SHA-256 校验文件](%s)\n' \
+            "$apk" "$apk" "$checksum" | tee links.md >> "$GITHUB_STEP_SUMMARY"
+
+          # Replace only our own block when rerun. Keep the changelog and any hand-written notes.
+          {
+            echo '<!-- sift-downloads -->'
+            cat links.md
+            echo
+            echo '<!-- /sift-downloads -->'
+            jq -jr '.body // ""' release.json | sed '/^<!-- sift-downloads -->/,/^<!-- \/sift-downloads -->/d'
+          } > notes.md
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
