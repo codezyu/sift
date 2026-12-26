@@ -52,6 +52,7 @@ class ReaderActivity : Activity() {
     private var positionKey = ""
     private val history by lazy { ReadingHistory(this) }
     private val options by lazy { ReadingOptions(this) }
+    private val glossary by lazy { Glossary(this,scope,options) }
     private val dictation by lazy { Dictation(this) }
     private var questionDraft=""
     private var questionDialog:AlertDialog?=null
@@ -77,8 +78,20 @@ class ReaderActivity : Activity() {
     }
     private fun rule() = View(this).apply { setBackgroundColor(Color.rgb(225,219,207)) }
     private fun savePosition() {
-        if (preview != null) return
-        scroll?.let { positions.edit().putInt(positionKey,it.scrollY).apply() }
+        if (preview != null || readingSource || !reading) return
+        val reader=scroll ?: return
+        val view=activeText ?: return
+        val layout=view.layout ?: return
+        val notes=currentNotes ?: return
+        val edit=positions.edit().putInt(positionKey,reader.scrollY)
+        if (reader.scrollY>view.top) {
+            val line=layout.getLineForVertical((reader.scrollY-view.top-view.totalPaddingTop).coerceAtLeast(0))
+            val index=notes.sourceOffset(layout.getLineStart(line))
+            edit.putInt("$positionKey.offset",index)
+                .putString("$positionKey.sample",notes.body.substring(index).take(40))
+                .putInt("$positionKey.dy",view.top+view.totalPaddingTop+layout.getLineTop(line)-reader.scrollY)
+        } else edit.remove("$positionKey.sample")
+        edit.apply()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -88,9 +101,13 @@ class ReaderActivity : Activity() {
         searchFrom = Tab.entries.getOrNull(savedInstanceState?.getInt("searchFrom") ?: 0) ?: Tab.HOME
         reading = savedInstanceState?.getBoolean("reading") ?: false
         query = savedInstanceState?.getString("query").orEmpty()
+        savedInstanceState?.getStringArrayList("route")?.let { route.addAll(it) }
+        fromHistory=savedInstanceState?.getBoolean("fromHistory") ?: false
         request("read")
     }
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putStringArrayList("route",ArrayList(route))
+        outState.putBoolean("fromHistory",fromHistory)
         outState.putBoolean("original",original)
         outState.putInt("tab",tab.ordinal)
         outState.putInt("searchFrom",searchFrom.ordinal)
@@ -104,7 +121,14 @@ class ReaderActivity : Activity() {
     private val manager by lazy { WorkManager.getInstance(this) }
     private val jobs by lazy { manager.getWorkInfosByTagLiveData(ResearchWorker.TAG) }
     private val dismissed by lazy { getSharedPreferences("dismissed",MODE_PRIVATE) }
-    private var banner: TextView? = null
+    private val route=mutableListOf<String>()
+    private var fromHistory=false
+    private var jumpQuote:JSONObject?=null
+    private var readingSource=false
+    private var currentNotes:ReadingNotes?=null
+    private var refreshJob:Job?=null
+    private var lastCompleted=setOf<java.util.UUID>()
+    private var lastMovement=0L
     private var visibleTasks = listOf<WorkInfo>()
     private var queueAdapter:ArrayAdapter<String>? = null
     private var queueRows=emptyList<WorkInfo>()
@@ -140,16 +164,16 @@ class ReaderActivity : Activity() {
             request("read")
         }
         updateQueueRows()
-        val bar = banner ?: return
-        bar.visibility = if (visibleTasks.isEmpty()) View.GONE else View.VISIBLE
-        val ready = visibleTasks.count { it.state==WorkInfo.State.SUCCEEDED }
-        val failed = visibleTasks.count { it.state==WorkInfo.State.FAILED }
-        bar.text = when {
-            ready > 0 -> "已完成 $ready 项  ·  查看结果  ›"
-            failed > 0 -> "有 $failed 项未完成  ·  查看详情  ›"
-            visibleTasks.size == 1 -> visibleTasks.first().progress.getString("phase") ?: "任务等待执行  ›"
-            else -> "后台任务  ·  ${visibleTasks.size} 项  ›"
+        val finished=all.filter { it.state==WorkInfo.State.SUCCEEDED && it.feedSource()==null }.map { it.id }.toSet()
+        if ((finished-lastCompleted).isNotEmpty()) {
+            refreshJob?.cancel()
+            refreshJob=scope.launch {
+                do { delay(350) } while (busy || !hasWindowFocus() || activeText?.selectedRange!=null ||
+                    android.os.SystemClock.uptimeMillis()-lastMovement<700 || state.length()==0)
+                if (reading || tab==Tab.LIBRARY || tab==Tab.SEARCH) request("read")
+            }
         }
+        lastCompleted=finished
     }
 
     private fun dismissTask(info:WorkInfo) {
@@ -309,20 +333,40 @@ class ReaderActivity : Activity() {
                     message(result.getString("error"))
                 } else {
                     val savedY = if (op == "import" || op=="saveBranch") scroll?.scrollY else null
+                    if (op=="openTask" && reading && preview==null && result.optInt("current")!=id)
+                        route.add(bookKey(page,id))
                     state = result
+                    if (op=="read" && preview!=null) {
+                        val key=preview?.optJSONObject("origin")?.optString("key")
+                        val found=(0 until pages.length()).firstOrNull { pages.getJSONObject(it).optJSONObject("origin")?.optString("key")==key }
+                        if (found!=null) {
+                            val oldY=scroll?.scrollY ?: 0
+                            preview=null
+                            comments.clear()
+                            positions.edit().putInt(bookKey(pages.getJSONObject(found),found)+":false",oldY).apply()
+                            if (found!=id) {
+                                busy=false
+                                scroll=null
+                                open(found,false)
+                                return@launch
+                            }
+                        }
+                    }
+                    if (op!="read") readingSource=false
                     if (op != "read") { if (preview!=null) comments.clear(); preview = null; returnToSource = false }
                     if (op != "read") {
                         original = false
                         reading = true
                     }
                     if (op == "delete") {
+                        route.clear()
                         scroll = null
                         reading = false
                         tab = Tab.LIBRARY
                         offsets.clear()
                         message("已删除")
                     }
-                    if (pages.length() == 0) reading = false
+                    if (pages.length() == 0 && preview==null) reading = false
                     val mergeComments = op=="import" && args.optJSONArray("approved")?.length()?.let { it>0 } == true
                     if (op in setOf("import","new","tags","saveBranch") && (tagsOf(page).isEmpty() || mergeComments)) {
                         runCatching { ResearchWorker.tag(this@ReaderActivity,JSONObject()
@@ -356,22 +400,53 @@ class ReaderActivity : Activity() {
             !reading && tab != Tab.HOME -> switchTab(Tab.HOME)
             !reading -> finish()
             original -> { savePosition(); original = false; render() }
-            page.has("parent") -> open(page.getInt("parent"))
-            else -> switchTab(tab)
+            returnToSource && preview!=null -> switchTab(tab)
+            else -> {
+                while (route.isNotEmpty()) {
+                    val key=route.removeAt(route.lastIndex)
+                    val n=(0 until pages.length()).firstOrNull { bookKey(pages.getJSONObject(it),it)==key }
+                    if (n!=null && n!=id) { open(n,false); return }
+                }
+                switchTab(tab)
+                if (fromHistory) { fromHistory=false; historyDialog() }
+            }
         }
     }
 
-    private fun open(index: Int) { request("open",JSONObject().put("id",index)) }
+    private fun open(index:Int,remember:Boolean=true) {
+        if (busy) return
+        if (remember && reading && preview==null && index!=id) route.add(bookKey(page,id))
+        request("open",JSONObject().put("id",index))
+    }
+
+    private fun pathDialog(current:Int,review:Boolean=false) {
+        val path=Journey.path(pages,current)
+        if (review) {
+            AlertDialog.Builder(this).setTitle("回顾思路 · 本地记录")
+                .setMessage(Journey.recap(pages,current))
+                .setPositiveButton("继续阅读") { _,_ -> if (!reading) open(current) }
+                .setNeutralButton("查看路径") { _,_ -> pathDialog(current) }
+                .setNegativeButton("关闭",null).show()
+            return
+        }
+        fun jump(n:Int) {
+            val at=path[n]
+            if (reading && at==id) return
+            jumpQuote=path.getOrNull(n+1)?.let { pages.getJSONObject(it) }
+            open(at)
+        }
+        val labels=path.mapIndexed { i,n -> (i+1).toString()+"  "+pages.getJSONObject(n).getString("title") }
+        AlertDialog.Builder(this).setTitle("探索路径").setItems(labels.toTypedArray()) { _,n -> jump(n) }
+            .setPositiveButton("回到起点") { _,_ -> jump(0) }
+            .setNeutralButton("回顾思路") { _,_ -> pathDialog(current,true) }
+            .setNegativeButton("关闭",null).show()
+    }
 
     private fun render(highlight: Boolean = false) {
         activeText?.clearRange()
         activeText=null
+        glossary.reset()
         val root = stack()
-        banner = action("") { taskMenu() }.apply {
-            setBackgroundColor(Color.rgb(246,235,219))
-        }
-        root.addView(banner)
-        updateTasks(visibleTasks)
         root.setOnApplyWindowInsetsListener { v, insets ->
             v.setPadding(insets.systemWindowInsetLeft,insets.systemWindowInsetTop,
                 insets.systemWindowInsetRight,insets.systemWindowInsetBottom)
@@ -392,10 +467,11 @@ class ReaderActivity : Activity() {
         val bar = stack(true)
         if (options.automatic && !child && !original) bar.addView(action("仅本次手动") { options.once=true; message("下一次选词会先显示面板") })
         bar.setPadding(dp(10),dp(4),dp(10),dp(4))
-        bar.addView(action(if (child) "‹ 上页" else "‹ 返回") {
-            if (child) open(page.getInt("parent")) else switchTab(tab)
+        bar.addView(action("‹ 返回") { onBackPressed() }.apply {
+            if (preview==null) setOnLongClickListener { pathDialog(this@ReaderActivity.id); true }
         })
-        bar.addView(label("Sift",22).apply {
+        bar.addView(label(if (child) "探索路径 · "+Journey.path(pages,id).size+" 层" else "Sift",if (child) 15 else 22).apply {
+            if (preview==null) setOnClickListener { pathDialog(this@ReaderActivity.id) }
             gravity = Gravity.CENTER
             typeface = Typeface.create("serif",Typeface.ITALIC)
         }, LinearLayout.LayoutParams(0,-2,1f))
@@ -447,6 +523,10 @@ class ReaderActivity : Activity() {
         }
         if (child) {
             content.addView(label("摘自上页   ·   "+page.getString("quote"),14,muted).apply {
+                setOnClickListener {
+                    jumpQuote=page
+                    open(page.getInt("parent"))
+                }
                 maxLines = 3
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 setPadding(0,0,0,dp(20))
@@ -481,6 +561,7 @@ class ReaderActivity : Activity() {
             ReadingNotes.visibleBranches(pages,id,source?.optInt("page",-1) ?: -1)
         val notes = ReadingNotes(if (original) page.getString("original") else version.getString("text"),
             children,resources.displayMetrics.density,source)
+        currentNotes=notes
         val text = notes.display
         val article = ReadingText(this).apply {
             setText(text,TextView.BufferType.SPANNABLE)
@@ -503,6 +584,7 @@ class ReaderActivity : Activity() {
             else submit(JSONObject().put("start",from).put("end",to))
         }
         if (!original) {
+            article.wordRange={ point -> glossary.bounds(text.toString(),point) }
             article.onClear={ dictation.cancel(); questionDraft="" }
             article.researchPanel={ a,b,fresh ->
                 val from=notes.sourceOffset(a)
@@ -589,6 +671,17 @@ class ReaderActivity : Activity() {
         reader.addView(content)
         root.addView(reader,LinearLayout.LayoutParams(-1,0,1f))
         scroll = reader
+        fun observeArea() {
+            val layout=article.layout ?: return
+            val line=layout.getLineForVertical((reader.scrollY-article.top-article.totalPaddingTop).coerceAtLeast(0))
+            val offset=notes.sourceOffset(layout.getLineStart(line))
+            glossary.visit(notes.body,offset)
+        }
+        reader.setOnScrollChangeListener { _,_,_,_,_ ->
+            lastMovement=android.os.SystemClock.uptimeMillis()
+            observeArea()
+        }
+        reader.post { if (activeText===article) observeArea() }
         positionKey = if (preview != null) "" else scrollKey(original)
         val saved = positions.getInt(positionKey,0)
         root.addView(rule(),-1,1)
@@ -611,9 +704,32 @@ class ReaderActivity : Activity() {
         imageData?.let { sourceInfo ->
             article.post { renderImages(article,sourceInfo,retry,notes) }
         }
+        val jump=jumpQuote
+        jumpQuote=null
+        val key=positionKey
         reader.post {
-            val layout = article.layout
-            if (highlight && source != null && layout != null) {
+            if (activeText!==article) return@post
+            val layout = article.layout ?: return@post
+            val sample=jump?.optString("quote") ?: positions.getString("$key.sample","").orEmpty()
+            val off=jump?.optInt("focusStart",-1) ?: positions.getInt("$key.offset",-1)
+            val at=Journey.locate(notes.body,off,sample)
+            if (jump!=null && at==null) {
+                AlertDialog.Builder(this).setTitle("原句位置已变化").setMessage(sample)
+                    .setPositiveButton("关闭",null).show()
+            }
+            if (at!=null && !highlight) {
+                val start=notes.displayOffset(at)
+                val line=layout.getLineForOffset(start)
+                val dy=if (jump!=null) reader.height/3 else positions.getInt("$key.dy",0)
+                reader.scrollTo(0,article.top+article.totalPaddingTop+layout.getLineTop(line)-dy)
+                if (jump!=null) {
+                    readingSource=true
+                    val live=article.text as? Spannable
+                    val span=BackgroundColorSpan(Color.rgb(248,224,194))
+                    live?.setSpan(span,start,notes.displayOffset(at+sample.length),Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    article.postDelayed({ live?.removeSpan(span) },2200)
+                }
+            } else if (highlight && source != null && layout != null) {
                 val line = layout.getLineForOffset(notes.displayOffset(source.getInt("start")))
                 reader.scrollTo(0,article.top + layout.getLineTop(line) - dp(90))
             } else reader.scrollTo(0,saved)
@@ -715,6 +831,7 @@ class ReaderActivity : Activity() {
             row.addView(action(name,click).apply { setPadding(0,0,0,0) },LinearLayout.LayoutParams(0,-2,1f))
         }
         if (!whole) {
+            glossary.lookup(quote.text.toString())?.let { form.addView(label("释义 · "+it,14,muted)) }
             val choices=stack(true)
             for (name in listOf("原选区","整句","整段")) option(choices,name) {
                 selected=if (name=="原选区") base else expandRange(text,base,name=="整段")
@@ -1128,6 +1245,8 @@ class ReaderActivity : Activity() {
         scroll = null
         original = false
         reading = false
+        readingSource=false
+        route.clear()
         comments.clear()
         preview = null
         tabScroll?.let { offsets[tab] = it.scrollY }; tabScroll = null
@@ -1201,6 +1320,7 @@ class ReaderActivity : Activity() {
                     section("继续阅读")
                     val excerpt = version.getString("text").take(120).replace("\n"," ")
                     row(page.getString("title"),excerpt) { open(id) }
+                    if (page.has("parent")) content.addView(action("回顾思路") { pathDialog(id,true) })
                 }
                 val panel = stack()
                 feed.container = panel
@@ -1404,6 +1524,7 @@ class ReaderActivity : Activity() {
             copy.addView(label(time+if (index!=null) " · 已入库" else " · 历史记录",13,muted))
             copy.setOnClickListener {
                 dialog.dismiss()
+                fromHistory=true
                 if (index!=null) open(index)
                 else if (key.startsWith("zhihu:")) {
                     val parts = key.split(":")

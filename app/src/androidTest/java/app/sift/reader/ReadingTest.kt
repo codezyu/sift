@@ -6,6 +6,19 @@ import org.junit.Test
 import kotlinx.coroutines.async
 
 class ReadingTest {
+    @Test fun differentSelectionsKeepTheirOwnNotes() {
+        val pages=org.json.JSONArray("""[{"title":"起点","versions":[{}],"head":0},
+            {"parent":0,"title":"第一问","quote":"甲","focusStart":0,"askedAt":10},
+            {"parent":0,"title":"第二问","quote":"乙","focusStart":1,"askedAt":20},
+            {"parent":0,"title":"第三问","quote":"甲","focusStart":0,"askedAt":30},
+            {"parent":3,"title":"追问","quote":"丙","askedAt":40}]""")
+        check(ReadingNotes.visibleBranches(pages,0,-1).map { it.first }==listOf(2,3))
+        check(Journey.path(pages,4)==listOf(0,3,4))
+        check(Journey.locate("新版原句",0,"原句")==2)
+        check(Journey.locate("原句、原句",2,"原句")==null)
+        check(Journey.answer("长".repeat(158)+"。"+"续".repeat(80)).endsWith("。"))
+    }
+
     @Test fun onlyNewestUnadoptedNoteStaysVisible() {
         val pages = org.json.JSONArray("""[{"versions":[{}],"head":0},{"parent":0,"askedAt":22},{"parent":0,"askedAt":10}]""")
         check(ReadingNotes.visibleBranches(pages,0,-1).single().first==1)

@@ -20,12 +20,17 @@ class ReadingNotes(val body:String, children:List<Pair<Int,JSONObject>>, density
             var v=article.getInt("head")
             while (v>=0) {
                 val revision=versions.getJSONObject(v)
-                revision.optJSONObject("source")?.let { adopted.add(it.getInt("page")) }
+                revision.optJSONObject("source")?.let { adopted.add(it.optInt("page",-1)) }
                 v=revision.optInt("previous",-1)
             }
-            val latest=children.maxWithOrNull(compareBy<Int> { pages.getJSONObject(it).optLong("askedAt",0L) }.thenBy { it })
+            val latest=children.groupBy {
+                val p=pages.getJSONObject(it)
+                p.optInt("focusStart",-1) to p.optString("quote")
+            }.values.map { group ->
+                group.maxWithOrNull(compareBy<Int> { pages.getJSONObject(it).optLong("askedAt",0L) }.thenBy { it })
+            }.toSet()
             return children.filter { index ->
-                index==merged || (index==latest && index !in adopted && pages.getJSONObject(index).optLong("askedAt",0L)>hidden)
+                index==merged || (index in latest && index !in adopted && pages.getJSONObject(index).optLong("askedAt",0L)>hidden)
             }.map { it to pages.getJSONObject(it) }
         }
     }
@@ -60,13 +65,11 @@ class ReadingNotes(val body:String, children:List<Pair<Int,JSONObject>>, density
                 inserts.add(Insert(-1,anchor,begin,out.length))
                 continue
             }
-            val focus = child.optString("quote").replace('\n',' ').take(24)
-            val question = child.optString("question").ifBlank { "深入理解「$focus」" }
-            val answer = child.getJSONArray("versions").getJSONObject(child.getInt("head"))
-                .getString("text").replace('\n',' ')
-            out.append("\n\n").append("暂存 · 问  ").append(question.take(90))
-                .append("\n").append("答  ").append(answer.take(140))
-                .append(if (answer.length>140) "…   查看 ›" else "   查看 ›")
+            val focus = child.optString("quote").replace('\n',' ').take(48)
+            val question = child.optString("question")
+            val answer = child.getJSONArray("versions").getJSONObject(child.getInt("head")).getString("text")
+            out.append("\n\n").append(if(question.isBlank()) "关于「$focus」" else "我问　$question")
+                .append("\n").append(Journey.answer(answer)).append("   查看 ›")
             inserts.add(Insert(index,anchor,begin,out.length))
         }
         out.append(body,offset,body.length)
