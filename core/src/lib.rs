@@ -4,6 +4,7 @@ use std::error::Error;
 
 uniffi::setup_scaffolding!();
 mod research;
+mod curation;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -196,11 +197,33 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
     let pages = state["pages"].as_array_mut().unwrap();
     let count = pages.len();
     if pages.is_empty() && !matches!(op, "new" | "search" | "import") { return Err("请先打开书页".into()); }
-    if matches!(op,"edit" | "delete" | "undo") && req["expectedHead"].is_number()
+    if matches!(op,"edit" | "curate" | "replace" | "delete" | "undo" | "setSummary") && req["expectedHead"].is_number()
         && pages[id]["head"] != req["expectedHead"] {
         return Err("后台已更新正文，请先查看最新版本".into());
     }
     let target = match op {
+        "curate" | "tidy" => {
+            let p=&pages[id];
+            let edited=if op=="tidy" { curation::tidy(p,req)? }
+                else { curation::draft(body(p),&req["marks"],req["only"]==true)? };
+            curation::save(&mut pages[id],edited,Value::Null)?;
+            id
+        }
+        "replace" | "rewrite" => {
+            let p=&pages[id];
+            let (part,end)=selection(body(p),req)?;
+            let begin=end-part.len();
+            let value=if op=="rewrite" {research::answer(&req["analysis"])?}
+                else {req["text"].as_str().ok_or("缺少正文")?};
+            if part==value { return Err("内容没有变化".into()); }
+            let verification=if req["verify"]==true { Some(research::evidence(&req["searchMessage"])?) } else { None };
+            curation::replace(&mut pages[id],begin,end,value,Value::Null)?;
+            let version=head(&pages[id]);
+            let revision=&mut pages[id]["versions"][version];
+            revision["change"]=json!({"start":req["start"],"length":value.encode_utf16().count()});
+            if let Some(notes)=verification { revision["verification"]=notes; }
+            id
+        }
         "combine" => {
             let pair=inputs(pages,req)?;
             let answer=research::answer(&req["analysis"])?;
@@ -227,6 +250,9 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
                 }
                 saved["savedFrom"]=saved_key;
                 saved["tags"]=labels(&req["tags"]);
+                if let Some(marks)=curation::current(p).as_array() {
+                    saved["versions"][0]["marks"]=json!(marks);
+                }
                 pages.push(saved);
                 pages.len()-1
             }
@@ -280,6 +306,9 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
                 pages.len()-1
             } else {
                 if content == body(&pages[id]) { return Ok(()); }
+                if curation::current(&pages[id]).as_array().is_some_and(|a|!a.is_empty()) {
+                    return Err("请在整理模式中修改有标记的文章".into());
+                }
                 revise(&mut pages[id],content,Value::Null);
                 id
             }
@@ -317,7 +346,7 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
             if p["summary"]!=true { return Err("请先打开摘要页".into()); }
             let parent = p["parent"].as_u64().ok_or("没有上页")? as usize;
             if pages[parent]["head"]!=p["base"] { return Err("原文已修改，请重新生成摘要".into()); }
-            let (excerpt,_)=selection(body(p),req)?;
+            let excerpt=curation::material(p,req)?;
             let entry=json!({"text":excerpt,"base":p["base"]});
             let stack=&mut pages[parent]["abstracts"];
             if stack.is_null() { *stack=json!([]); }
@@ -337,8 +366,8 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
             let addition=format!("\n\n读者讨论\n\n{}",research::answer(&req["analysis"])?);
             let source=json!({"start":body(p).encode_utf16().count(),"length":addition.encode_utf16().count(),
                 "excerpt":excerpt,"comments":true});
-            let text=format!("{}{}",body(p),addition);
-            revise(&mut pages[id],&text,source);
+            let end=body(p).len();
+            curation::replace(&mut pages[id],end,end,&addition,source)?;
             id
         }
         "adopt" => {
@@ -348,11 +377,15 @@ fn apply(state: &mut Value, req: &Value) -> Result<()> {
             if p["base"] != base["head"] {
                 return Err("上页已经修改。为保护现有内容，请回到上页重新选择研究位置".into());
             }
-            let (part,_) = selection(body(p),req)?;
-            let (merged,start,length) = research::merge(base,p,req)?;
+            let part=curation::material(p,req)?;
+            let (begin,end,target)=research::paragraph(base,p)?;
+            let replacement=research::answer(&req["analysis"])?;
+            if target==replacement { return Err("模型未改变目标段落，未写入新版本".into()); }
+            let start=body(base)[..begin].encode_utf16().count();
+            let length=replacement.encode_utf16().count();
             let source = json!({"page":id,"version":head(p),"excerpt":part,
                 "start":start,"length":length});
-            revise(&mut pages[parent],&merged,source);
+            curation::replace(&mut pages[parent],begin,end,replacement,source)?;
             parent
         }
         "undo" => {
@@ -385,7 +418,7 @@ fn run(db: &mut Connection, req: &Value) -> Result<Value> {
     let epoch = state["epoch"].clone();
     let old_count = state["pages"].as_array().unwrap().len();
     if let Some(task) = background {
-        if !matches!(req["op"].as_str(), Some("search" | "combine" | "research" | "summary" | "adopt" | "tags" | "commentMerge")) {
+        if !matches!(req["op"].as_str(), Some("tidy" | "rewrite" | "search" | "combine" | "research" | "summary" | "adopt" | "tags" | "commentMerge")) {
             return Err("不支持后台修改正文".into());
         }
         let pages = state["pages"].as_array().unwrap();
@@ -425,7 +458,7 @@ fn run(db: &mut Connection, req: &Value) -> Result<Value> {
         let index = state["current"].as_u64().unwrap() as usize;
         if req["op"]=="tags" {
             state["pages"][index]["tagTask"] = json!(task);
-        } else if matches!(req["op"].as_str(),Some("adopt"|"commentMerge")) {
+        } else if matches!(req["op"].as_str(),Some("adopt"|"commentMerge"|"tidy"|"rewrite")) {
             let version = head(&state["pages"][index]);
             state["pages"][index]["versions"][version]["taskId"]=json!(task);
         } else {

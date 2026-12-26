@@ -58,7 +58,7 @@ fn insert_figures(text:&str, candidates:&[Value]) -> Result<(String,Vec<Value>)>
 }
 
 // Only the provider's tool metadata may become an external link.
-fn evidence(message: &Value) -> Result<Value> {
+pub(super) fn evidence(message: &Value) -> Result<Value> {
     let mut items: Vec<Value> = Vec::new();
     let mut searched = false;
     let mut save = |v: &Value| {
@@ -116,6 +116,8 @@ fn chat(req:&Value, role:&str, data: Value) -> Value {
     let format=match role {
         "tags"=>"仅返回由 1 至 3 个简短字符串组成的 JSON 数组。",
         "combine"=>"首行只写标题，换行后写正文，使用 [1] 和 [2] 标明原文出处。",
+        "tidy"=>"只返回 JSON 数组，每段均包含原始数字 id 及改写后的 text 字符串。不得合并编号、遗漏或增加段落编号，不要代码围栏。",
+        "rewrite"=>"只返回替换选区的正文，不输出标题、说明或前后文。",
         "merge"=>"只返回替换段落正文。",
         _=>"",
     };
@@ -134,7 +136,7 @@ fn chat(req:&Value, role:&str, data: Value) -> Value {
     ]})
 }
 
-fn paragraph<'a>(parent:&'a Value, child:&Value) -> Result<(usize,usize,&'a str)> {
+pub(super) fn paragraph<'a>(parent:&'a Value, child:&Value) -> Result<(usize,usize,&'a str)> {
     if child["base"] != parent["head"] {
         return Err("上页已变更，请回到上页重新选择研究位置。".into());
     }
@@ -153,6 +155,27 @@ pub(super) fn plan(state:&Value, req:&Value) -> Result<Value> {
     let p = &pages[state["current"].as_u64().unwrap_or(0) as usize];
     if req["op"] != "search" && p.is_null() { return Err("请先打开书页".into()); }
     let question = req["question"].as_str().unwrap_or("").trim();
+    if req["op"]=="tidy" {
+        return Ok(chat(req,"tidy",json!({"instruction":question,"parts":curation::editable(p,req)?})));
+    }
+    if req["op"]=="rewrite" {
+        let (part,end)=selection(body(p),req)?;
+        curation::check_target(p,end-part.len(),end)?;
+        if question.is_empty() { return Err("请输入修改要求".into()); }
+        let mut input=json!({"selection":part,"instruction":question});
+        if req["verify"]==true {
+            if req["searchMessage"].is_null() {
+                let mut search=chat(req,"search",json!({"focus":part,"question":question}));
+                search["model"]=json!("deepseek-flash");
+                search["tools"]=json!([{"type":"deepseek_web_search"}]);
+                search["thinking"]=json!({"type":"disabled"});
+                search["max_tokens"]=json!(2400);
+                return Ok(search);
+            }
+            input["evidence"]=evidence(&req["searchMessage"])?;
+        }
+        return Ok(chat(req,"rewrite",input));
+    }
     if req["op"]=="combine" {
         let pair=inputs(pages.as_array().unwrap(),req)?;
         let material:Vec<_>=pair.iter().enumerate().map(|(i,p)|json!({
@@ -179,8 +202,9 @@ pub(super) fn plan(state:&Value, req:&Value) -> Result<Value> {
     }
     if req["op"] == "adopt" {
         let parent = &pages[p["parent"].as_u64().ok_or("没有上页")? as usize];
-        let (_,_,target) = paragraph(parent,p)?;
-        let (part,_) = selection(body(p),req)?;
+        let (begin,end,target) = paragraph(parent,p)?;
+        curation::check_target(parent,begin,end)?;
+        let part=curation::material(p,req)?;
         return Ok(chat(req,"merge",
             json!({"target":target,"material":part})));
     }
@@ -249,16 +273,6 @@ pub(super) fn article(title:&str, req:&Value) -> Result<Value> {
     child["searchOnly"] = json!(only);
     child["evidence"] = notes;
     Ok(child)
-}
-
-pub(super) fn merge(parent:&Value, child:&Value, req:&Value) -> Result<(String,usize,usize)> {
-    let (start,end,target) = paragraph(parent,child)?;
-    let replacement = answer(&req["analysis"])?;
-    if replacement == target { return Err("模型未改变目标段落，未写入新版本".into()); }
-    let text = body(parent);
-    let prefix = &text[..start];
-    Ok((format!("{}{}{}",prefix,replacement,&text[end..]),
-        prefix.encode_utf16().count(),replacement.encode_utf16().count()))
 }
 
 #[cfg(test)]

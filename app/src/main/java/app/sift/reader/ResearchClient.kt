@@ -73,7 +73,7 @@ enum class Service(val slot: String, val title: String) {
     SEARCH("search","DeepSeek · 联网搜索"), ANALYSIS("analysis","OpenCode Go · 内容分析")
 }
 enum class Role(val service: Service, val title: String) {
-    RECAP(Service.ANALYSIS,"探索回顾"), COMBINE(Service.ANALYSIS,"融合两篇"), GLOSS(Service.ANALYSIS,"术语预分析"), TOPICS(Service.SEARCH,"主题推荐"), RANK(Service.ANALYSIS,"知乎推荐筛选"),
+    REVISE(Service.ANALYSIS,"整理与改写"), RECAP(Service.ANALYSIS,"探索回顾"), COMBINE(Service.ANALYSIS,"融合两篇"), GLOSS(Service.ANALYSIS,"术语预分析"), TOPICS(Service.SEARCH,"主题推荐"), RANK(Service.ANALYSIS,"知乎推荐筛选"),
     SEARCH(Service.SEARCH,"主动搜索"), RESEARCH(Service.SEARCH,"选区与全文深搜"),
     DIRECT(Service.ANALYSIS,"直接解答"), ANALYZE(Service.ANALYSIS,"研究分析"), SUMMARY(Service.ANALYSIS,"文章摘要"),
     COMMENTS(Service.ANALYSIS,"评论归纳"), TAGS(Service.ANALYSIS,"自动标签"), MERGE(Service.ANALYSIS,"采纳融合")
@@ -175,7 +175,7 @@ class ModelTransport(private val keys: ApiKeys) {
 }
 
 enum class Phase(val label: String) {
-    DIRECT("正在直接解答…"), SEARCH("正在联网检索来源…"), ANALYZE("正在核对来源并撰写研究页…"),
+    REVISE("正在整理文字…"), DIRECT("正在直接解答…"), SEARCH("正在联网检索来源…"), ANALYZE("正在核对来源并撰写研究页…"),
     MERGE("正在融合已采纳的内容…"), COMMIT("保存书页…")
 }
 
@@ -191,6 +191,18 @@ class ResearchClient(
             val result = JSONObject(dispatch(path,args.toString()))
             if (result.has("error")) throw ReaderError(result.getString("error"))
             return result
+        }
+        if (args.optString("op") in listOf("tidy","rewrite")) {
+            args.put("plan",true)
+            if (args.optBoolean("verify") && !args.has("searchMessage")) {
+                checkpoint(Phase.SEARCH)
+                args.put("searchMessage",post(Role.RESEARCH,callCore(),session))
+            }
+            checkpoint(if (args.has("searchMessage")) Phase.ANALYZE else Phase.REVISE)
+            args.put("analysis",post(Role.REVISE,callCore(),session))
+            checkpoint(Phase.COMMIT)
+            args.remove("plan")
+            return callCore()
         }
         if (args.optBoolean("direct")) {
             args.put("plan",true)
