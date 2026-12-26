@@ -9,6 +9,7 @@ import org.json.JSONObject
 
 class ReadingNotes(val body:String, children:List<Pair<Int,JSONObject>>, density:Float, fusion:JSONObject? = null) {
     companion object {
+        val changeColor=Color.rgb(251,228,198)
         fun visibleBranches(pages:JSONArray,parent:Int,merged:Int):List<Pair<Int,JSONObject>> {
             val article=pages.getJSONObject(parent)
             val hidden=article.optLong("hideNotesThrough",-1L)
@@ -154,7 +155,7 @@ class ReadingNotes(val body:String, children:List<Pair<Int,JSONObject>>, density
             if (run>=0 && (i==length || !changed[i] || boundary)) {
                 val from=displayOffset(start+run)+inserts.filter { it.anchor==start+run }.sumOf { it.end-it.begin }
                 val to=displayOffset(start+i)
-                display.setSpan(BackgroundColorSpan(Color.rgb(251,228,198)),from,to,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                display.setSpan(BackgroundColorSpan(changeColor),from,to,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 display.setSpan(ForegroundColorSpan(Color.rgb(129,55,32)),from,to,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 run=-1
             }

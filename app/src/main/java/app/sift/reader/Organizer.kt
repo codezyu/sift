@@ -79,7 +79,8 @@ internal class Organizer(
     private val child:Boolean,
     private val summary:Boolean,
     private val submit:(String,JSONObject)->Boolean,
-    private val edit:(Int,Int)->Unit
+    private val edit:(Int,Int)->Unit,
+    private val parentTitle:String?=null
 ) {
     private val dialog=Dialog(host,android.R.style.Theme_Material_Light_NoActionBar)
     private val ink=Color.rgb(51,46,38)
@@ -117,7 +118,7 @@ internal class Organizer(
     private fun status() {
         val locked=doc.parts.count { it.mark==Mark.LOCK }
         val deleted=doc.parts.count { it.mark==Mark.DELETE }
-        counter.text="保留 "+(doc.count-locked)+"   锁定 $locked   删除 $deleted"
+        counter.text="已选 "+doc.count+" 处（锁定 $locked）   待删除 $deleted"
         undo.isEnabled=doc.dirty
         undo.alpha=if (doc.dirty) 1f else 0.4f
     }
@@ -215,22 +216,28 @@ internal class Organizer(
         }
         val args=JSONObject()
         val instruction=EditText(host).apply { hint="例如，合并重复论述，保留数据"; maxLines=4 }
+        val target=parentTitle?.let { "《$it》" } ?: "上页"
         val title=when {
             only -> "仅保留所选"
             op=="tidy" -> "AI 整理"
-            op=="adopt" -> "将选段补入上页"
-            op=="setSummary" -> "固定到文首"
+            op=="adopt" -> "将选段补入$target"
+            op=="setSummary" -> "固定到"+target+"文首"
             else -> "保存修改"
         }
         val count=doc.parts.count { it.mark==Mark.DELETE }
         val note=when {
-            only -> "按原顺序留下 "+doc.count+" 处保留或锁定的文字。其余内容从当前版本移除。"
+            only -> "本文保留 "+doc.count+" 处选中文字，移除其余 "+(doc.parts.size-doc.count)+" 处。原始版本仍可查看。"
             op=="tidy" -> "移除 $count 处删除标记的内容。只将普通文字交给 OpenCode Go，保留和锁定的部分原样放回。"
             op=="adopt" -> "只将选中的 "+doc.count+" 处内容作为材料融合到上页。当前回答不变，锁定只保护本页。"
             op=="setSummary" -> "把选中的文字原样放在上页开头。当前回答不变。"
             else -> "保留普通、保留和锁定的文字，移除 $count 处标记删除的文字。"
         }
-        val builder=AlertDialog.Builder(host).setTitle(title).setMessage(note+"\n可通过版本撤销恢复。")
+        val undoHint=when(op) {
+            "setSummary" -> "可在上页摘要旁撤销固定。"
+            "adopt" -> "可在上页点融合标记撤销。"
+            else -> "可在本文的更多操作里撤销上次修改。"
+        }
+        val builder=AlertDialog.Builder(host).setTitle(title).setMessage(note+"\n"+undoHint)
             .setNegativeButton("取消",null)
         if (op=="tidy") builder.setView(instruction)
         builder.setPositiveButton("确定") { _,_ ->

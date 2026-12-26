@@ -94,10 +94,35 @@ class BookFlowTest {
                 }
                 wait("我的书库")
                 check(run("""{"op":"read"}""").getJSONArray("pages").length()==1)
+                fun result(op:String,answer:String,time:Int) {
+                    val task=JSONObject().put("op",op).put("taskId","fixture-$op")
+                        .put("sourceKey",key).put("sourceVersion",0).put("whole",true)
+                        .put("askedAt",time).put("direct",op=="research")
+                        .put("question",if (op=="summary") "文章摘要" else "为什么总是同一面？")
+                        .put("analysis",JSONObject().put("content",answer))
+                    check(!run(task.toString()).has("error"))
+                }
+                result("research","自转周期和公转周期相同。",10)
+                result("summary","月球的潮汐锁定。",20)
+                wait(title,true)
+                wait("查看摘要  ⌄",true)
+                wait("月球的潮汐锁定。")
+                wait("固定到文首",true)
+                wait("撤销固定")
+                val pinned=run("""{"op":"read"}""")
+                val pages=pinned.getJSONArray("pages")
+                check(pinned.getInt("current")==0 && pages.length()==3)
+                check(ReadingNotes.visibleBranches(pages,0,-1).single().first==1)
+                check(pages.getJSONObject(0).getJSONArray("abstracts").getJSONObject(0).getString("text")=="月球的潮汐锁定。")
+                wait("撤销固定",true)
+                wait("查看摘要  ⌄")
+                val after=run("""{"op":"read"}""").getJSONArray("pages").getJSONObject(0)
+                check(after.getJSONArray("abstracts").length()==0)
+                check(after.getJSONArray("versions").getJSONObject(after.getInt("head")).getString("text")==body)
             }
         } finally {
             val state=run("""{"op":"read"}""")
-            run(JSONObject().put("op","delete").put("epoch",state.getLong("epoch")).put("book",key).toString())
+            run(JSONObject().put("op","delete").put("epoch",state.getLong("epoch")).put("book",key).put("branch",true).toString())
             ReadingHistory(context).remove(key)
         }
     }

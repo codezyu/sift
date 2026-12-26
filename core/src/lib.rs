@@ -727,6 +727,16 @@ mod tests {
     }
 
     #[test]
+    fn rename_from_shelf_keeps_current_page_and_body() {
+        let mut s=branch();
+        apply(&mut s,&json!({"op":"rename","book":"revision:0","epoch":1,"title":"新标题"})).unwrap();
+        assert_eq!(s["current"],1);
+        assert_eq!(s["pages"][0]["title"],"新标题");
+        assert_eq!(s["pages"][1]["parent"],0);
+        assert_eq!(body(&s["pages"][0]),"原文");
+    }
+
+    #[test]
     fn pin_from_article_checks_parent_and_summary_version() {
         let mut s=branch();
         s["current"]=json!(0);

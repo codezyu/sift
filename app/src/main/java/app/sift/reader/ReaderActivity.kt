@@ -81,6 +81,16 @@ class ReaderActivity : Activity() {
         setOnClickListener { click() }
     }
     private fun rule() = View(this).apply { setBackgroundColor(Color.rgb(225,219,207)) }
+    private fun transferPosition(target:String,y:Int) {
+        val from=positionKey
+        val edit=positions.edit().putInt(target,y)
+        edit.putString("$target.sample",positions.getString("$from.sample",null))
+        for (field in listOf("offset","dy","percent")) {
+            edit.putInt("$target.$field",positions.getInt("$from.$field",0))
+        }
+        edit.apply()
+    }
+
     private fun savePosition() {
         if (readingSource || !reading) return
         val reader=scroll ?: return
@@ -177,6 +187,7 @@ class ReaderActivity : Activity() {
     private var currentNotes:ReadingNotes?=null
     private var refreshJob:Job?=null
     private var lastCompleted=setOf<java.util.UUID>()
+    private var pendingReload=false
     private var taskNotice:TextView?=null
     private fun updateNotice() {
         val label=taskNotice ?: return
@@ -184,7 +195,9 @@ class ReaderActivity : Activity() {
         val owner=if (reading) {
             preview?.optJSONObject("origin")?.optString("key") ?: bookKey(page,id)
         } else if (tab==Tab.SEARCH) "search" else if (tab==Tab.LIBRARY) "combine" else return
-        val relevant=visibleTasks.filter { ResearchWorker.owner(owner) in it.tags }
+        val inline=if (reading && !original) pageWork() else emptyList()
+        val ownerTag=ResearchWorker.owner(owner)
+        val relevant=visibleTasks.filter { ownerTag in it.tags && it !in inline }
         val failed=relevant.filter { it.state==WorkInfo.State.FAILED }
         val pending=relevant.filterNot { it.state.isFinished }
         val notice=when {
@@ -246,12 +259,20 @@ class ReaderActivity : Activity() {
         updateNotice()
         val finished=all.filter { it.state==WorkInfo.State.SUCCEEDED && it.feedSource()==null }.map { it.id }.toSet()
         val changed=before!=readerJobs()
-        if ((finished-lastCompleted).isNotEmpty() || changed) {
+        val completed=(finished-lastCompleted).isNotEmpty()
+        if (completed) pendingReload=true
+        if (completed || changed) {
             refreshJob?.cancel()
             refreshJob=scope.launch {
                 do { delay(if (changed) 90 else 350) } while (busy || !hasWindowFocus() || (tab==Tab.LIBRARY && currentFocus is EditText) || activeText?.selectedRange!=null ||
                     android.os.SystemClock.uptimeMillis()-lastMovement<700 || state.length()==0)
-                if (reading || tab==Tab.LIBRARY || tab==Tab.SEARCH) request("read")
+                if (pendingReload) {
+                    pendingReload=false
+                    if (reading || tab==Tab.LIBRARY || tab==Tab.SEARCH) request("read")
+                } else if (reading) {
+                    savePosition()
+                    render()
+                }
             }
         }
         lastCompleted=finished
@@ -448,7 +469,7 @@ class ReaderActivity : Activity() {
                             val oldY=scroll?.scrollY ?: 0
                             preview=null
                             comments.clear()
-                            positions.edit().putInt(bookKey(pages.getJSONObject(found),found)+":false",oldY).apply()
+                            transferPosition(bookKey(pages.getJSONObject(found),found)+":false",oldY)
                             if (found!=id) {
                                 busy=false
                                 scroll=null
@@ -486,7 +507,7 @@ class ReaderActivity : Activity() {
                     }
                     if (savedY != null) {
                         filterTag = null
-                        positions.edit().putInt(scrollKey(false),savedY).apply()
+                        transferPosition(scrollKey(false),savedY)
                         message("已加入书库")
                     }
                     if (op=="setSummary" || op=="undoSummary") expandedSummary=null
@@ -879,11 +900,14 @@ class ReaderActivity : Activity() {
         run {
             var tapped: Int? = null
             var picture: ImageSpan? = null
+            var marked=false
             article.setOnTouchListener { _,event ->
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                     val offset = article.getOffsetForPosition(event.x,event.y)
                     tapped = notes.childAt(offset)
                     val spans = article.text as? Spannable
+                    marked=spans?.getSpans(offset,offset,BackgroundColorSpan::class.java)
+                        ?.any { it.backgroundColor==ReadingNotes.changeColor }==true
                     picture = spans?.getSpans(offset,offset,ImageSpan::class.java)?.firstOrNull { span ->
                         val layout = article.layout
                         val start = spans.getSpanStart(span)
@@ -905,6 +929,8 @@ class ReaderActivity : Activity() {
                         index < -1 -> work.getOrNull(-2-index)?.let { taskDetail(it) }
                     }
                 }
+                else if (marked && source!=null) fusionDetail(source)
+                else if (marked && version.has("change")) changeDetail()
                 else controls(!toolsVisible)
             }
         }
@@ -945,17 +971,7 @@ class ReaderActivity : Activity() {
                 })
             }
         }
-        if (!original && version.has("change")) content.addView(action("查看本次修改") {
-            val edit=version.getJSONObject("change")
-            val start=edit.getInt("start")
-            val end=start+edit.getInt("length")
-            val before=page.getJSONArray("versions").getJSONObject(version.getInt("previous")).getString("text")
-            val after=version.getString("text")
-            AlertDialog.Builder(this).setTitle("本次修改")
-                .setMessage("原文\n"+before.substring(start,before.length-(after.length-end))+
-                    "\n\n修改后\n"+after.substring(start,end))
-                .setNegativeButton("关闭",null).setPositiveButton("撤销修改") { _,_ -> request("undo") }.show()
-        })
+        if (!original && version.has("change")) content.addView(action("查看本次修改") { changeDetail() })
         if (!original) version.optJSONObject("verification")?.let { info ->
             content.addView(action("查看本次核实来源") { showSources(info) })
         }
@@ -1053,6 +1069,19 @@ class ReaderActivity : Activity() {
         }
     }
 
+    private fun changeDetail() {
+        val edit=version.getJSONObject("change")
+        val start=edit.getInt("start")
+        val end=start+edit.getInt("length")
+        val before=page.getJSONArray("versions").getJSONObject(version.getInt("previous")).getString("text")
+        val after=version.getString("text")
+        AlertDialog.Builder(this).setTitle("本次修改")
+            .setMessage("原文\n"+before.substring(start,before.length-(after.length-end))+
+                "\n\n修改后\n"+after.substring(start,end))
+            .setNeutralButton("继续修改") { _,_ -> editSelection(start,end) }
+            .setNegativeButton("关闭",null).setPositiveButton("撤销修改") { _,_ -> request("undo") }.show()
+    }
+
     private fun fusionDetail(source:JSONObject) {
         val old = page.getJSONArray("versions").getJSONObject(version.getInt("previous")).getString("text")
         val now = version.getString("text")
@@ -1075,7 +1104,7 @@ class ReaderActivity : Activity() {
                 else setPositiveButton("查看采纳评论") { _,_ -> comments.show() }
             }
             .setNeutralButton("撤销本次融合") { _,_ -> request("undo") }
-            .setNegativeButton("关闭",null).show()
+            .setNegativeButton("继续修改") { _,_ -> editSelection(start,end) }.show()
     }
 
     internal fun renderImages(view: TextView, origin: JSONObject, retry: TextView, notes:ReadingNotes,
@@ -1219,6 +1248,11 @@ class ReaderActivity : Activity() {
                     items["全选"]={ article.selectAllText() }
                     if (preview==null && !original) {
                         items["修改选中文字"]={ close(); editSelection(selected.first,selected.second) }
+                        items["修改这一段"]={
+                            val paragraph=expandRange(text,selected,true)
+                            close()
+                            editSelection(paragraph.first,paragraph.second)
+                        }
                         items["整理文章"]={ close(); organize(selected.first until selected.second) }
                     }
                 }
@@ -1567,7 +1601,7 @@ class ReaderActivity : Activity() {
         if ((0 until (marks?.length() ?: 0)).any { i ->
             val m=marks!!.getJSONObject(i)
             m.getString("kind")=="lock" && m.getInt("start")<end && m.getInt("end")>start
-        }) { message("请先在整理模式中解锁并应用标记"); return }
+        }) { message("请先在整理文章中解锁并保存修改"); return }
         val args=JSONObject().put("start",start).put("end",end).put("expectedHead",page.getInt("head"))
         val form=stack().apply { setPadding(dp(22),dp(8),dp(22),0) }
         form.addView(label(excerpt,15,muted).apply { maxLines=5; ellipsize=android.text.TextUtils.TruncateAt.END })
@@ -1576,7 +1610,7 @@ class ReaderActivity : Activity() {
         form.addView(instruction)
         form.addView(verify)
         form.addView(label("只替换上述选区。默认只把这段文字和修改要求发送给 OpenCode Go。",13,muted))
-        val dialog=AlertDialog.Builder(this).setTitle("修改选中").setView(ScrollView(this).apply { addView(form) })
+        val dialog=AlertDialog.Builder(this).setTitle("修改选中文字").setView(ScrollView(this).apply { addView(form) })
             .setNegativeButton("取消",null)
             .setNeutralButton("我来修改") { _,_ ->
                 input("替换选区",excerpt,"保存") { value -> request("replace",args.put("text",value)) }
@@ -1610,7 +1644,7 @@ class ReaderActivity : Activity() {
                 request(op,args.put("expectedHead",head))
                 true
             }
-        },::editSelection).show()
+        },::editSelection,page.optInt("parent",-1).takeIf { it>=0 }?.let { pages.getJSONObject(it).getString("title") }).show()
     }
 
     private fun edit(create: Boolean) {

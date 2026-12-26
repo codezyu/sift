@@ -6,6 +6,20 @@ import org.junit.Test
 import kotlinx.coroutines.async
 
 class ReadingTest {
+    @Test fun independentPendingQuestionsKeepTheOriginalOffsets() {
+        val body="甲段。\n\n乙段。"
+        fun task(start:Int,title:String)=JSONObject().put("focusStart",start)
+            .put("quote",body.substring(start,start+1)).put("question",title).put("status","正在思考…")
+        val notes=ReadingNotes(body,listOf(-2 to task(0,"甲问"),-3 to task(5,"乙问")),1f)
+        val shown=notes.display.toString()
+        check(shown.indexOf("甲问") in 0 until shown.indexOf("乙段"))
+        check(notes.childAt(shown.indexOf("甲问")) == -2)
+        check(notes.childAt(shown.indexOf("乙问")) == -3)
+        check(notes.sourceOffset(shown.indexOf("乙段"))==5)
+        check(notes.displayOffset(5)==shown.indexOf("乙段"))
+        check(notes.answerRange(shown.indexOf("甲问"),shown.indexOf("甲问")+2)==null)
+    }
+
     @Test fun differentSelectionsKeepTheirOwnNotes() {
         val pages=org.json.JSONArray("""[{"title":"起点","versions":[{}],"head":0},
             {"parent":0,"title":"第一问","quote":"甲","focusStart":0,"askedAt":10},
