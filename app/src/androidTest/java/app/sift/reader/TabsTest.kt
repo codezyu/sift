@@ -21,7 +21,7 @@ class TabsTest {
                 text = ReadingText(activity).apply {
                     setText("第一句。选择📚正文。\n\n下一段。",TextView.BufferType.SPANNABLE)
                     textSize=20f
-                    research = { _,_ -> }
+                    researchPanel = { _,_,_ -> TextView(activity).apply { text="直接解答" } }
                     adopt = { _,_ -> }
                 }
                 dialog=android.app.Dialog(activity)
@@ -40,7 +40,7 @@ class TabsTest {
             }
             scenario.onActivity {
                 check(!text.isTextSelectable && !text.isLongClickable)
-                check(text.tools==listOf("深搜","采纳选中","复制","全选"))
+                check(text.tools==listOf("采纳选中","复制","全选"))
                 send(android.view.MotionEvent.ACTION_DOWN)
             }
             Thread.sleep(android.view.ViewConfiguration.getLongPressTimeout().toLong()+250)

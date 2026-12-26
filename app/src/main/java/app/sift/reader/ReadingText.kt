@@ -35,12 +35,15 @@ internal class ReadingText(context: Context) : TextView(context) {
     private var popup:PopupWindow? = null
     private val character by lazy { BreakIterator.getCharacterInstance(Locale.CHINESE) }
     private val word by lazy { BreakIterator.getWordInstance(Locale.CHINESE) }
-    var research: ((Int,Int)->Unit)? = null
+    var researchPanel: ((Int,Int,Boolean)->View?)? = null
+    var onClear: (() -> Unit)? = null
+    var wordRange: ((Int)->Pair<Int,Int>?)? = null
+    private var fresh=false
     var adopt: ((Int,Int)->Unit)? = null
     var copyText: ((Int,Int)->String)? = null
     val selectedRange get() = if (leftEdge<0) null else leftEdge until rightEdge
     internal val tools get() = listOfNotNull(
-        if (research!=null) "深搜" else null,if (adopt!=null) "采纳选中" else null,"复制","全选")
+if (adopt!=null) "采纳选中" else null,"复制","全选")
 
     init {
         isLongClickable=false
@@ -55,25 +58,29 @@ internal class ReadingText(context: Context) : TextView(context) {
         val value=text.toString()
         word.setText(value)
         character.setText(value)
-        val a=word.preceding(offset+1).coerceAtLeast(0)
-        val b=word.following(offset).let { if (it<0) value.length else it }
+        val bounds=wordRange?.invoke(offset)
+        val a=bounds?.first ?: word.preceding(offset+1).coerceAtLeast(0)
+        val b=bounds?.second ?: word.following(offset).let { if (it<0) value.length else it }
         if (a>=b || value.substring(a,b).isBlank()) return@Runnable
         leftEdge=a
         rightEdge=b
         drag=2
         parent?.requestDisallowInterceptTouchEvent(true)
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        fresh=true
         invalidate()
-        showTools()
     }
 
     fun clearRange():Boolean {
         removeCallbacks(hold)
+        popup?.setOnDismissListener(null)
         popup?.dismiss()
         popup=null
         drag=0
         parent?.requestDisallowInterceptTouchEvent(false)
         if (leftEdge<0) return false
+        onClear?.invoke()
+        fresh=false
         leftEdge=-1
         rightEdge=-1
         invalidate()
@@ -103,6 +110,7 @@ internal class ReadingText(context: Context) : TextView(context) {
                 }
                 if (drag==0) postDelayed(hold,ViewConfiguration.getLongPressTimeout().toLong())
                 else {
+                    popup?.setOnDismissListener(null)
                     popup?.dismiss()
                     parent?.requestDisallowInterceptTouchEvent(true)
                 }
@@ -113,6 +121,7 @@ internal class ReadingText(context: Context) : TextView(context) {
                     removeCallbacks(hold)
                 }
                 if (drag!=0 && moved) {
+                    popup?.setOnDismissListener(null)
                     popup?.dismiss()
                     val offset=getOffsetForPosition(event.x,event.y).coerceIn(0,text.length)
                     if (drag==2) drag=if (offset<leftEdge) -1 else 1
@@ -161,6 +170,13 @@ internal class ReadingText(context: Context) : TextView(context) {
         }
     }
 
+    fun selectAllText() {
+        leftEdge=0
+        rightEdge=text.length
+        invalidate()
+        showTools()
+    }
+
     private fun choose(label:String) {
         val a=leftEdge
         val b=rightEdge
@@ -174,7 +190,6 @@ internal class ReadingText(context: Context) : TextView(context) {
         }
         clearRange()
         when (label) {
-            "深搜" -> research?.invoke(a,b)
             "采纳选中" -> adopt?.invoke(a,b)
             "复制" -> context.getSystemService(ClipboardManager::class.java)
                 .setPrimaryClip(ClipData.newPlainText("Sift",copyText?.invoke(a,b) ?: text.subSequence(a,b).toString()))
@@ -183,11 +198,16 @@ internal class ReadingText(context: Context) : TextView(context) {
 
     private fun showTools() {
         if (leftEdge<0 || !isAttachedToWindow) return
+        popup?.setOnDismissListener(null)
         popup?.dismiss()
+        val custom=researchPanel
+        val controls=custom?.invoke(leftEdge,rightEdge,fresh)
+        fresh=false
+        if (custom!=null && controls==null) { clearRange(); return }
         val row=LinearLayout(context).apply {
             background=GradientDrawable().apply { setColor(Color.rgb(55,48,41)); cornerRadius=dp(12).toFloat() }
         }
-        for (name in tools) {
+        if (controls==null) for (name in tools) {
             row.addView(TextView(context).apply {
                 text=name
                 gravity=Gravity.CENTER
@@ -201,16 +221,29 @@ internal class ReadingText(context: Context) : TextView(context) {
         }
         val area=Rect()
         if (!getLocalVisibleRect(area)) return
-        row.measure(MeasureSpec.makeMeasureSpec(width,MeasureSpec.AT_MOST),MeasureSpec.UNSPECIFIED)
+        val panel=controls ?: row
+        val w=if (custom==null) width else min(width,dp(400))
+        panel.measure(MeasureSpec.makeMeasureSpec(w,if (custom!=null) MeasureSpec.EXACTLY else MeasureSpec.AT_MOST),
+            MeasureSpec.makeMeasureSpec((area.height().coerceAtLeast(dp(240))).coerceAtMost((rootView.height*0.75f).toInt()),MeasureSpec.AT_MOST))
         val location=IntArray(2)
         getLocationInWindow(location)
         val start=y(leftEdge,true)
         val end=y(rightEdge,false)
-        val top=if (start-dp(16)-row.measuredHeight>=area.top) start-dp(16)-row.measuredHeight
-            else min(end+dp(16),area.bottom-row.measuredHeight)
+        val top=if (start-dp(16)-panel.measuredHeight>=area.top) start-dp(16)-panel.measuredHeight
+            else min(end+dp(16),area.bottom-panel.measuredHeight).coerceAtLeast(area.top)
         val center=(x(leftEdge)+x(rightEdge))/2
-        val left=(center-row.measuredWidth/2).toInt().coerceIn(0,(width-row.measuredWidth).coerceAtLeast(0))
-        popup=PopupWindow(row,row.measuredWidth,row.measuredHeight,false).apply {
+        val left=(center-panel.measuredWidth/2).toInt().coerceIn(0,(width-panel.measuredWidth).coerceAtLeast(0))
+        popup=PopupWindow(panel,panel.measuredWidth,panel.measuredHeight,custom!=null).apply {
+            setTouchModal(false)
+            isOutsideTouchable=true
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            softInputMode=WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            setOnDismissListener {
+                if (drag==0 && popup===this) {
+                    popup=null
+                    clearRange()
+                }
+            }
             elevation=dp(5).toFloat()
             isClippingEnabled=true
             showAtLocation(this@ReadingText,Gravity.TOP or Gravity.LEFT,location[0]+left,location[1]+top)

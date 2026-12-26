@@ -51,6 +51,10 @@ class ReaderActivity : Activity() {
     private var busy = false
     private var positionKey = ""
     private val history by lazy { ReadingHistory(this) }
+    private val options by lazy { ReadingOptions(this) }
+    private val dictation by lazy { Dictation(this) }
+    private var questionDraft=""
+    private var questionDialog:AlertDialog?=null
     private val keys by lazy { ApiKeys.shared(this) }
 
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
@@ -94,7 +98,7 @@ class ReaderActivity : Activity() {
         outState.putString("query",query)
         super.onSaveInstanceState(outState)
     }
-    override fun onPause() { activeText?.clearRange(); savePosition(); super.onPause() }
+    override fun onPause() { dictation.cancel(); savePosition(); super.onPause() }
     override fun onDestroy() { scope.cancel(); super.onDestroy() }
 
     private val manager by lazy { WorkManager.getInstance(this) }
@@ -386,6 +390,7 @@ class ReaderActivity : Activity() {
         history.record(page,if (preview==null) id else -1)
         val child = page.has("parent")
         val bar = stack(true)
+        if (options.automatic && !child && !original) bar.addView(action("仅本次手动") { options.once=true; message("下一次选词会先显示面板") })
         bar.setPadding(dp(10),dp(4),dp(10),dp(4))
         bar.addView(action(if (child) "‹ 上页" else "‹ 返回") {
             if (child) open(page.getInt("parent")) else switchTab(tab)
@@ -498,7 +503,27 @@ class ReaderActivity : Activity() {
             else submit(JSONObject().put("start",from).put("end",to))
         }
         if (!original) {
-            article.research = { a,b -> withSelection(a,b,::ask) }
+            article.onClear={ dictation.cancel(); questionDraft="" }
+            article.researchPanel={ a,b,fresh ->
+                val from=notes.sourceOffset(a)
+                val to=notes.sourceOffset(b)
+                if (from>=to || notes.body.substring(from,to).isBlank()) {
+                    message("请选中正文，或点开回答继续深搜")
+                    null
+                } else {
+                    val range=JSONObject().put("start",from).put("end",to)
+                    val auto=fresh && options.automatic && !options.once && !child && questionDraft.isBlank()
+                    val available=runCatching { keys.pool(if (options.direct) Service.ANALYSIS else Service.SEARCH).names.isNotEmpty() }.getOrDefault(false)
+                    if (fresh) options.once=false
+                    if (auto && available) {
+                        request("research",range.put("direct",options.direct).put("taskLabel",notes.body.substring(from,to).take(30)))
+                        null
+                    } else {
+                        if (auto) message("默认研究方式未配置，请在设置中添加密钥")
+                        questionPanel(range,article,child)
+                    }
+                }
+            }
             if (child) article.adopt = { a,b ->
                 withSelection(a,b) { range -> request(if (page.optBoolean("summary")) "setSummary" else "adopt",range) }
             }
@@ -664,57 +689,105 @@ class ReaderActivity : Activity() {
         }
     }
 
-    private fun ask(range: JSONObject) {
+    private fun ask(range:JSONObject) {
+        questionDraft=""
+        questionDialog=AlertDialog.Builder(this).setTitle("全文提问")
+            .setView(questionPanel(range,null,false)).setOnDismissListener {
+                dictation.cancel()
+                questionDialog=null
+                questionDraft=""
+            }.show()
+    }
+
+    private fun questionPanel(range:JSONObject,article:ReadingText?,child:Boolean):View {
         val whole = range.optBoolean("whole")
         val text = version.getString("text")
         val base = range.optInt("start",0) to range.optInt("end",text.length)
         var selected = base
-        val form = stack().apply { setPadding(dp(22),dp(14),dp(22),0) }
-        val quote = label(if (whole) page.getString("title") else text.substring(base.first,base.second),16,ink)
-        val excerpt = ScrollView(this).apply { addView(quote) }
-        form.addView(excerpt,-1,if (whole) -2 else dp(92))
+        val form=stack().apply {
+            setPadding(dp(12),dp(10),dp(12),dp(6))
+            isFocusableInTouchMode=true
+        }
+        fun close() { article?.clearRange(); questionDialog?.dismiss() }
+        val quote=label(if (whole) page.getString("title") else text.substring(base.first,base.second),16)
+        form.addView(ScrollView(this).apply { addView(quote) },-1,dp(52))
+        fun option(row:LinearLayout,name:String,click:()->Unit) {
+            row.addView(action(name,click).apply { setPadding(0,0,0,0) },LinearLayout.LayoutParams(0,-2,1f))
+        }
         if (!whole) {
-            val choices = stack(true)
-            for (name in listOf("原选区","整句","整段")) {
-                val button = action(name) {
-                    selected = if (name=="原选区") base else expandRange(text,base,name=="整段")
-                    quote.text = text.substring(selected.first,selected.second)
-                    excerpt.scrollTo(0,0)
-                    for (i in 0 until choices.childCount) {
-                        val option = choices.getChildAt(i) as TextView
-                        option.setTextColor(if (option.text==name) clay else muted)
-                        option.setTypeface(null,if (option.text==name) Typeface.BOLD else Typeface.NORMAL)
-                    }
+            val choices=stack(true)
+            for (name in listOf("原选区","整句","整段")) option(choices,name) {
+                selected=if (name=="原选区") base else expandRange(text,base,name=="整段")
+                quote.text=text.substring(selected.first,selected.second)
+                (quote.parent as ScrollView).scrollTo(0,0)
+                for (i in 0 until choices.childCount) {
+                    val item=choices.getChildAt(i) as TextView
+                    item.setTextColor(if (name==item.text) clay else muted)
+                    item.setTypeface(null,if(name==item.text) Typeface.BOLD else Typeface.NORMAL)
                 }
-                choices.addView(button,LinearLayout.LayoutParams(0,-2,1f))
             }
             choices.getChildAt(0).performClick()
             form.addView(choices)
         }
-        val prompt = EditText(this).apply {
-            hint = if (whole) "想问这篇文章什么？" else "补充研究方向（可选）"
-            minLines = 2
-            maxLines = 5
-            gravity = Gravity.TOP
+        val input=EditText(this).apply {
+            hint="补充问题（可选）"
+            maxLines=4
+            textSize=15f
+            setText(questionDraft)
+            setSelection(length())
+            addTextChangedListener(object:android.text.TextWatcher {
+                override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int) {}
+                override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int) { questionDraft=s.toString() }
+                override fun afterTextChanged(s:android.text.Editable?) {}
+            })
         }
-        form.addView(prompt)
-        val modes = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
-        val web = RadioButton(this).apply { this.id=View.generateViewId(); this.text="联网深搜" }
-        val direct = RadioButton(this).apply { this.id=View.generateViewId(); this.text="直接解答" }
-        modes.addView(web)
-        modes.addView(direct)
-        val defaultDirect = runCatching { keys.pool(Service.SEARCH).names.isEmpty() &&
-            keys.pool(Service.ANALYSIS).names.isNotEmpty() }.getOrDefault(false)
-        modes.check(if (defaultDirect) direct.id else web.id)
-        form.addView(modes)
-        form.addView(label("直接解答使用 OpenCode Go，不检索网页。",13,muted))
-        AlertDialog.Builder(this).setTitle(if (whole) "全文提问" else "深搜选中内容")
-            .setView(ScrollView(this).apply { addView(form) })
-            .setNegativeButton("取消",null).setPositiveButton("开始深搜") { _,_ ->
-                val question = prompt.text.toString().trim()
-                range.put("direct",direct.isChecked).put("start",selected.first).put("end",selected.second)
-                request("research",range.put("question",question).put("taskLabel",question.ifBlank { quote.text.toString() }.take(30)))
-            }.show()
+        val mic=Button(this).apply { this.text="按住说话" }
+        if (options.input!=0) dictation.bind(mic,input)
+        if (options.input==1) form.addView(mic)
+        form.addView(input)
+        if (options.input==2) form.addView(mic)
+        val submit=stack(true)
+        fun send(direct:Boolean) {
+            if (dictation.active) { message("请等待转写完成"); return }
+            val service=if (direct) Service.ANALYSIS else Service.SEARCH
+            if (runCatching { keys.pool(service).names.isEmpty() }.getOrDefault(true)) {
+                message("请在设置中配置 "+service.title)
+                return
+            }
+            val q=input.text.toString().trim()
+            range.put("direct",direct).put("start",selected.first).put("end",selected.second)
+            close()
+            request("research",range.put("question",q).put("taskLabel",q.ifBlank { quote.text.toString() }.take(30)))
+        }
+        for (direct in listOf(options.direct,!options.direct)) {
+            option(submit,if(direct) "直接解答" else "联网深搜") { send(direct) }
+        }
+        form.addView(submit)
+        form.addView(rule(),-1,1)
+        val more=stack(true)
+        if (!whole && article!=null) {
+            option(more,"复制") {
+                val clip=text.substring(selected.first,selected.second)
+                getSystemService(android.content.ClipboardManager::class.java)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("Sift",clip))
+                close()
+            }
+            if (child) option(more,"采纳选中") {
+                val (a,b)=selected
+                close()
+                request(if(page.optBoolean("summary")) "setSummary" else "adopt",JSONObject().put("start",a).put("end",b))
+            } else option(more,"全选") { article.selectAllText() }
+        }
+        option(more,"取消") { close() }
+        form.addView(more)
+        return ScrollView(this).apply {
+            background=android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius=dp(14).toFloat()
+                setColor(Color.rgb(255,253,248))
+            }
+            addView(form)
+            form.requestFocus()
+        }
     }
     private val zhihu by lazy { ZhihuSession(this) }
     private val comments by lazy { CommentDesk(this,scope,zhihu) }
@@ -1221,6 +1294,7 @@ class ReaderActivity : Activity() {
             }
             Tab.SETTINGS -> {
                 section("研究与阅读")
+                row("阅读与探索","提问方式、默认研究方式与快速释义") { options.show() }
                 row("推荐管理","信息源、兴趣主题、自动更新与广告过滤") {
                     RecommendationSettings.show(this,recommendations) { feed.started=false; refreshRecommendations(false) }
                 }
