@@ -92,7 +92,7 @@ class ReaderActivity : Activity() {
             val line=layout.getLineForVertical((reader.scrollY-view.top-view.totalPaddingTop).coerceAtLeast(0))
             val index=notes.sourceOffset(layout.getLineStart(line))
             edit.putInt("$positionKey.offset",index)
-                .putString("$positionKey.sample",notes.body.substring(index).take(40))
+                .putString("$positionKey.sample",notes.body.substring(index,minOf(index+40,notes.body.length)))
                 .putInt("$positionKey.dy",view.top+view.totalPaddingTop+layout.getLineTop(line)-reader.scrollY)
         } else edit.remove("$positionKey.sample")
         edit.apply()
@@ -144,6 +144,33 @@ class ReaderActivity : Activity() {
     private var currentNotes:ReadingNotes?=null
     private var refreshJob:Job?=null
     private var lastCompleted=setOf<java.util.UUID>()
+    private var taskNotice:TextView?=null
+    private fun updateNotice() {
+        val label=taskNotice ?: return
+        if (state.length()==0) return
+        val owner=if (reading) {
+            preview?.optJSONObject("origin")?.optString("key") ?: bookKey(page,id)
+        } else if (tab==Tab.SEARCH) "search" else if (tab==Tab.LIBRARY) "combine" else return
+        val relevant=visibleTasks.filter { ResearchWorker.owner(owner) in it.tags }
+        val failed=relevant.filter { it.state==WorkInfo.State.FAILED }
+        val pending=relevant.filterNot { it.state.isFinished }
+        val notice=when {
+            failed.isNotEmpty() -> "有 "+failed.size+" 项未完成 · 查看或重试"
+            pending.isNotEmpty() && !reading -> "正在处理 "+pending.size+" 项 · 查看任务"
+            else -> ""
+        }
+        label.text=notice
+        label.visibility=if (notice.isBlank()) View.GONE else View.VISIBLE
+        label.setOnClickListener {
+            val items=failed.ifEmpty { pending }
+            if (items.size==1) taskDetail(items.first()) else taskMenu()
+        }
+    }
+    private fun notice(container:LinearLayout) {
+        taskNotice=action("") { taskMenu() }
+        container.addView(taskNotice)
+        updateNotice()
+    }
     private var lastMovement=0L
     private var visibleTasks = listOf<WorkInfo>()
     private var queueAdapter:ArrayAdapter<String>? = null
@@ -180,11 +207,12 @@ class ReaderActivity : Activity() {
             request("read")
         }
         updateQueueRows()
+        updateNotice()
         val finished=all.filter { it.state==WorkInfo.State.SUCCEEDED && it.feedSource()==null }.map { it.id }.toSet()
         if ((finished-lastCompleted).isNotEmpty()) {
             refreshJob?.cancel()
             refreshJob=scope.launch {
-                do { delay(350) } while (busy || !hasWindowFocus() || activeText?.selectedRange!=null ||
+                do { delay(350) } while (busy || !hasWindowFocus() || (tab==Tab.LIBRARY && currentFocus is EditText) || activeText?.selectedRange!=null ||
                     android.os.SystemClock.uptimeMillis()-lastMovement<700 || state.length()==0)
                 if (reading || tab==Tab.LIBRARY || tab==Tab.SEARCH) request("read")
             }
@@ -291,6 +319,8 @@ class ReaderActivity : Activity() {
             args.put("preview",JSONObject(it.toString()).put("approved",comments.approved()))
         }
         if (op=="import") args.put("approved",comments.approved())
+        if (op=="search") getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            .hideSoftInputFromWindow(window.decorView.windowToken,0)
         val remote = op in setOf("search","research","adopt","summary","combine")
         if (remote) {
             val sessionKey = if (op=="search" || op=="combine") java.util.UUID.randomUUID().toString() else {
@@ -333,7 +363,7 @@ class ReaderActivity : Activity() {
             }
             try {
                 ResearchWorker.queue(this,args)
-                if (op=="combine") finishSelection()
+                if (op=="combine") { filterTag=null; localQuery=""; searchBooks=false; finishSelection() }
                 if (!reading) message("已加入任务队列")
             } catch (_:Exception) { message("无法创建后台任务") }
             return
@@ -536,6 +566,7 @@ class ReaderActivity : Activity() {
         activeText?.clearRange()
         activeText=null
         glossary.reset()
+        taskNotice=null
         val root = stack()
         root.setOnApplyWindowInsetsListener { v, insets ->
             v.setPadding(insets.systemWindowInsetLeft,insets.systemWindowInsetTop,
@@ -737,6 +768,7 @@ class ReaderActivity : Activity() {
             }
         }
         content.addView(article)
+        notice(content)
         if (source != null && !original && positions.getBoolean("highlight",true)) {
             val previous = page.getJSONArray("versions").getJSONObject(version.getInt("previous")).getString("text")
             val start = source.getInt("start")
@@ -1508,6 +1540,7 @@ class ReaderActivity : Activity() {
                     })
                 }
                 if (!selecting) content.addView(primary("新建书页") { edit(true) })
+                notice(content)
                 if (pages.length()==0) {
                     section("书库还是空的")
                     content.addView(label("阅读时点「加入书库」，或完成第一次探索，文章就会保存在这里。",16,muted))
@@ -1603,6 +1636,7 @@ class ReaderActivity : Activity() {
                     if (query.isBlank()) field.error = "请先输入问题"
                     else fetchCards(results,query.trim())
                 })
+                notice(content)
                 val panel = stack()
                 results.container = panel
                 content.addView(panel)
@@ -1745,7 +1779,7 @@ class ReaderActivity : Activity() {
                     val question = entry.optString("url").substringAfter("/question/","").substringBefore("/")
                     readZhihu(ZhihuCard(parts[1],parts[2],title,entry.optString("author"),"",null,question,0))
                 } else if (key.startsWith("web:")) readSource(entry)
-                else message("该书页已删除")
+                else { fromHistory=false; message("该书页已删除") }
             }
             line.addView(copy,LinearLayout.LayoutParams(0,-2,1f))
             line.addView(action("移除") { history.remove(key); list.removeView(line); if (list.childCount==0) dialog.dismiss() })

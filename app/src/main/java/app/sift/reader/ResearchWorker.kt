@@ -12,6 +12,7 @@ class ResearchWorker(context: Context, params: WorkerParameters) : CoroutineWork
     companion object {
 
         const val TAG = "sift-research"
+        fun owner(identity:String) = "page:"+java.util.UUID.nameUUIDFromBytes(identity.toByteArray())
         fun file(context: Context, id: String) = File(context.noBackupFilesDir,"research-$id.json")
         fun tag(context:Context, source:JSONObject) {
             if (ApiKeys.shared(context).pool(Service.ANALYSIS).names.isEmpty()) return
@@ -27,6 +28,9 @@ class ResearchWorker(context: Context, params: WorkerParameters) : CoroutineWork
             val name = "sift-" + java.util.UUID.nameUUIDFromBytes(org.json.JSONArray(signature).toString().toByteArray())
             val work = OneTimeWorkRequestBuilder<ResearchWorker>()
                 .addTag(TAG)
+                .addTag(owner(args.optString("sourceKey").ifBlank {
+                    args.optJSONObject("preview")?.optJSONObject("origin")?.optString("key") ?: args.getString("op")
+                }))
                 .addTag("op:"+args.getString("op"))
                 .addTag("label:"+args.optString("taskLabel").ifBlank { args.optString("question") }.take(30))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
