@@ -17,4 +17,5 @@ required-features = ["bindings"]
 [dependencies]
 uniffi = "=0.29.4"
 serde_json = "1"
+url = "2"
 rusqlite = { version = "0.33", features = ["bundled"] }

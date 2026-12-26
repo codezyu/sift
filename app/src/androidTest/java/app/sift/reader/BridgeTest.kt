@@ -7,6 +7,39 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class BridgeTest {
+    @Test fun illustrationsReuseTheExistingTwoModelCalls() {
+        val dir = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+        val file = java.io.File.createTempFile("illustration",".db",dir)
+        val calls = mutableListOf<Role>()
+        val client = ResearchClient(file.path) { role, request, _ ->
+            calls.add(role)
+            if (role==Role.RESEARCH) {
+                check(request.getJSONArray("tools").length()==1)
+                JSONObject("""{"content":"检索摘要","server_tool_calls":[{"calls":[{
+                    "type":"deepseek_web_search","kind":"image_search","action":{"type":"search","queries":[]},
+                    "status":"completed","sources":[{"title":"月球轨道","url":"https://example.org/source",
+                    "image_url":"https://cdn.example.org/orbit.jpg"}]}]}]}""")
+            } else {
+                check(role==Role.ANALYZE && !request.has("tools"))
+                val messages=request.getJSONArray("messages")
+                val candidate=JSONObject(messages.getJSONObject(1).getString("content")).getJSONArray("images").getJSONObject(0)
+                assertEquals("月球轨道",candidate.getString("title"))
+                JSONObject().put("content","第一段\n[[SIFT_IMAGE:1]]\n第二段")
+            }
+        }
+        try {
+            dispatch(file.path,"""{"op":"new","epoch":0,"text":"月球"}""")
+            client.execute(JSONObject("""{"op":"research","epoch":1,"whole":true}""")) {}
+            assertEquals(listOf(Role.RESEARCH,Role.ANALYZE),calls)
+            val saved=JSONObject(dispatch(file.path,"""{"op":"read"}""")).getJSONArray("pages").getJSONObject(1)
+            assertEquals("第一段\n\n〔配图 1〕\n\n第二段",saved.getString("original"))
+            assertEquals("https://cdn.example.org/orbit.jpg",
+                saved.getJSONObject("evidence").getJSONArray("figures").getJSONObject(0).getString("image"))
+            check(WebSource.imageUrl("https://127.0.0.1/a")==null)
+            check(WebSource.imageUrl("https://user:pw@images.example.org/pic")==null)
+        } finally { file.delete() }
+    }
+
     @Test fun noSearchMeansNoAnalysisAndNoSave() {
         val dir = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
         val file = java.io.File.createTempFile("missing",".db",dir)

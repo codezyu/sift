@@ -9,6 +9,10 @@ import android.text.style.ImageSpan
 import android.view.*
 import android.widget.*
 import coil.load
+import coil.imageLoader
+
+internal class ResearchPicture(drawable:android.graphics.drawable.Drawable, image:String,
+                               val pageUrl:String) : ImageSpan(drawable,image)
 
 internal fun showPicture(host: Activity, picture: ImageSpan) {
     val dialog = Dialog(host,android.R.style.Theme_Material_NoActionBar_Fullscreen)
@@ -16,6 +20,22 @@ internal fun showPicture(host: Activity, picture: ImageSpan) {
     val view = ZoomImage(host)
     root.addView(view,FrameLayout.LayoutParams(-1,-1))
     val pad = (20*host.resources.displayMetrics.density).toInt()
+    if (picture is ResearchPicture) {
+        val page = android.net.Uri.parse(picture.pageUrl)
+        root.addView(TextView(host).apply {
+            text = "图片出处 · "+page.host+"  ↗"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(0x88000000.toInt())
+            setPadding(pad,pad,pad,pad)
+            setOnClickListener {
+                try {
+                    host.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,page))
+                } catch (_:android.content.ActivityNotFoundException) {
+                    Toast.makeText(host,"无法打开来源网页",Toast.LENGTH_SHORT).show()
+                }
+            }
+        },FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+    }
     root.addView(TextView(host).apply {
         text = "关闭"
         textSize = 16f
@@ -27,8 +47,9 @@ internal fun showPicture(host: Activity, picture: ImageSpan) {
     dialog.setContentView(root)
     dialog.show()
     val thumbnail = picture.drawable.constantState?.newDrawable(host.resources)?.mutate()
-    view.load(picture.source) {
-        addHeader("Referer",ZhihuSite.HOME)
+    val loader=if (picture is ResearchPicture) WebSource.pictureLoader(host) else host.imageLoader
+    view.load(picture.source,loader) {
+        if (picture !is ResearchPicture) addHeader("Referer",ZhihuSite.HOME)
         size(2560,3200)
         placeholder(thumbnail)
         error(thumbnail)

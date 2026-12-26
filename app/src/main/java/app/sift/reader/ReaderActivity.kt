@@ -478,7 +478,9 @@ class ReaderActivity : Activity() {
             highlightColor = Color.rgb(240,211,180)
             setTextClassifier(android.view.textclassifier.TextClassifier.NO_OP)
         }
-        if (children.isNotEmpty() || page.has("origin")) {
+        val imageData = page.optJSONObject("evidence")?.takeIf { it.has("figures") }
+            ?: page.optJSONObject("origin")
+        if (children.isNotEmpty() || imageData!=null) {
             var tapped: Int? = null
             var picture: ImageSpan? = null
             article.setOnTouchListener { _,event ->
@@ -558,8 +560,8 @@ class ReaderActivity : Activity() {
         root.addView(foot)
         article.customSelectionActionModeCallback = selectionMenu(article,child,notes)
         setContentView(root)
-        page.optJSONObject("origin")?.let { sourceInfo ->
-            article.post { renderImages(article,sourceInfo,retry) }
+        imageData?.let { sourceInfo ->
+            article.post { renderImages(article,sourceInfo,retry,notes) }
         }
         reader.post {
             val layout = article.layout
@@ -595,34 +597,42 @@ class ReaderActivity : Activity() {
             .setNegativeButton("关闭",null).show()
     }
 
-    private fun renderImages(view: TextView, origin: JSONObject, retry: TextView) {
-        val images = origin.optJSONArray("images") ?: return
+    private fun renderImages(view: TextView, origin: JSONObject, retry: TextView, notes:ReadingNotes) {
+        val figures = origin.optJSONArray("figures")
+        val images = figures ?: origin.optJSONArray("images") ?: return
         val spans = view.text as? Spannable ?: return
         val width = view.width - view.totalPaddingLeft - view.totalPaddingRight
         if (width <= 0) return
         retry.visibility = View.GONE
-        retry.setOnClickListener { renderImages(view,origin,retry) }
-        val plain = spans.toString()
+        retry.setOnClickListener { renderImages(view,origin,retry,notes) }
+        val loader = if (figures!=null) WebSource.pictureLoader(this) else imageLoader
         scope.launch {
             for (i in 0 until images.length()) {
                 if (!view.isAttachedToWindow) break
-                val marker = "〔图 "+(i+1)+"〕"
-                val start = plain.indexOf(marker)
-                if (start < 0 || spans.getSpans(start,start+marker.length,ImageSpan::class.java).isNotEmpty()) continue
-                val urls = mutableListOf(images.optString(i))
+                val figure = figures?.getJSONObject(i)
+                val marker = (if (figure==null) "〔图 " else "〔配图 ")+(i+1)+"〕"
+                val offset = notes.body.indexOf(marker)
+                if (offset < 0) continue
+                val start = notes.displayOffset(offset)
+                if (spans.getSpans(start,start+marker.length,ImageSpan::class.java).isNotEmpty()) continue
+                val urls = mutableListOf(figure?.getString("image") ?: images.optString(i))
                 val extras = origin.optJSONArray("alternatives")?.optJSONArray(i)
                 if (extras != null) for (n in 0 until extras.length()) urls.add(extras.optString(n))
                 var success = false
-                for (url in urls.mapNotNull(ZhihuFeed::image).distinct()) {
+                val allowed = if (figure==null) urls.mapNotNull(ZhihuFeed::image) else urls.mapNotNull(WebSource::imageUrl)
+                for (url in allowed.distinct()) {
                     val request = ImageRequest.Builder(this@ReaderActivity).data(url)
-                        .addHeader("Referer",ZhihuSite.HOME).size(width,1600).build()
-                    val result = imageLoader.execute(request) as? SuccessResult ?: continue
+                        .apply { if (figure==null) addHeader("Referer",ZhihuSite.HOME) }
+                        .size(width,1600).build()
+                    val result = loader.execute(request) as? SuccessResult ?: continue
                     if (!view.isAttachedToWindow) return@launch
                     val drawable = result.drawable.mutate()
                     val w = drawable.intrinsicWidth.coerceIn(1,width)
                     val h = (drawable.intrinsicHeight.toFloat() * w / drawable.intrinsicWidth.coerceAtLeast(1)).toInt().coerceIn(1,dp(1400))
                     drawable.setBounds(0,0,w,h)
-                    spans.setSpan(ImageSpan(drawable,url),start,start+marker.length,Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    val span=if (figure==null) ImageSpan(drawable,url)
+                        else ResearchPicture(drawable,url,figure.getString("url"))
+                    spans.setSpan(span,start,start+marker.length,Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
                     success = true
                     break
                 }
