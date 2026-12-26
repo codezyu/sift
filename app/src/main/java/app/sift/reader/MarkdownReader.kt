@@ -67,7 +67,7 @@ internal object MarkdownReader {
     private val heading=Regex("""^#{1,6}[ \t]+""")
     private val bullet=Regex("""^ *[-+*](?=[ \t])""")
     private val quote=Regex("""^ *> ?""")
-    private val mathOpen=Regex("""(?<!\\)(\\\(|\\\[|\$\$|\$(?![\s$])|\\begin\{(?:equation|align|aligned|gather|gathered|multline|cases|matrix|pmatrix|bmatrix)\*?})""")
+    private val mathOpen=Regex("""(?<!\\)(\\\(|\\\[|\$\$|\$(?![\s$])|\\begin\{(?:equation|align|aligned|gather|gathered|multline|cases|matrix|pmatrix|bmatrix)\*?\})""")
     private val equationEnv=Regex("""\\(?:begin|end)\{equation\*?\}""")
     private val starredEnv=Regex("""\\(begin|end)\{(align|gather|multline)\*\}""")
     private val numberTag=Regex("""\\tag\*?\{([^{}]+)\}""")
