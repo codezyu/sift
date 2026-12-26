@@ -59,12 +59,21 @@ class TopicFeedbackTest {
             reply("迟到的建议")
         }
         check(store.prompt=="按主题联网检索" && store.pending!=null)
-        store.optimize { request ->
-            check(request.getJSONArray("feedback").length()==2)
-            store.manual("用户手动修改")
-            reply("旧的模型结果")
-        }
+        val conflict=runCatching {
+            store.optimize { request ->
+                check(request.getJSONArray("feedback").length()==2)
+                store.manual("用户手动修改")
+                reply("旧的模型结果")
+            }
+        }.exceptionOrNull()
+        check(conflict is ReaderError && store.pending!=null)
         check(store.prompt=="用户手动修改" && store.previous==null)
+        store.optimize {
+            check(it.getString("currentPrompt")=="用户手动修改")
+            reply("根据手动修改重新优化")
+        }
+        store.undo()
+        check(store.prompt=="用户手动修改" && store.pending==null)
     }
 
     @Test fun malformedAnswerRetainsRatingsForRetryAndUndoRestoresDefault()=withStore { store ->

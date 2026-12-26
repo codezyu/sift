@@ -1282,6 +1282,7 @@ class ReaderActivity : Activity() {
     private val zhihu by lazy { ZhihuSession(this) }
     private val comments by lazy { CommentDesk(this,scope,zhihu) }
     private val recommendations by lazy { Recommendations(applicationContext) }
+    private val topicFeedback by lazy { TopicFeedback(this) }
     private val sources = listOf(ZHIHU,TOPICS)
     private var feedRead:Job? = null
     private var lastFeedStatus = ""
@@ -1443,9 +1444,10 @@ class ReaderActivity : Activity() {
                 }
             })
             if (list===feed && item.web!=null) {
-                val rate=action(item.rating ?: "评价") { rateTopic(item) }
-                rate.contentDescription="评价这条推荐"
-                byline.addView(rate)
+                byline.addView(action(item.rating ?: "评价") {}.apply {
+                    contentDescription="评价这条推荐"
+                    setOnClickListener { rateTopic(item) { text=it } }
+                })
             }
             card.addView(byline)
             panel.addView(card,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(12) })
@@ -1463,14 +1465,14 @@ class ReaderActivity : Activity() {
             panel.post { markVisibleCards() }
         }
     }
-    private fun rateTopic(item:FeedEntry) {
+    private fun rateTopic(item:FeedEntry,onRated:(String)->Unit={}) {
         val choices=arrayOf("好","差","偏离主题","内容太浅","信息过时","内容重复","广告软文","自己写原因…")
         fun record(reason:String,label:String) {
             if (reason.isBlank()) return
-            TopicFeedback(this).record(item,reason)
+            topicFeedback.record(item,reason)
             item.rating=label
             FeedbackWorker.enqueue(this)
-            if (!reading && tab==Tab.HOME) paintCards(feed)
+            onRated(label)
         }
         AlertDialog.Builder(this).setTitle("评价这条推荐")
             .setItems(choices) { _,index ->

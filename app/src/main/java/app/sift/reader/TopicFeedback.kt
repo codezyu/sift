@@ -57,7 +57,8 @@ internal class TopicFeedback(private val prefs:SharedPreferences,private val def
         currentCoroutineContext().ensureActive()
         synchronized(prefs) {
             // A newer batch or an explicit edit takes precedence over a late model response.
-            if (pending!=batch || prompt!=before) return
+            if (pending!=batch) return
+            if (prompt!=before) throw ReaderError("推荐提示词已手动更改。评价已保留，重试将基于最新提示词优化。")
             val edit=if (next==before) prefs.edit() else write(next).putString("previousTopicsPrompt",before)
             edit.remove("topicRatings").apply()
         }
